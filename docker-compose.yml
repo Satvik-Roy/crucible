@@ -16,5 +16,76 @@ services:
       retries: 15
       start_period: 2s
 
+  api:
+    build:
+      context: .
+      target: api
+    image: crucible-api:latest
+    ports:
+      - "8080:8080"
+    environment:
+      DATABASE_URL: postgres://crucible:crucible@postgres:5432/crucible?sslmode=disable
+      API_ADDR: :8080
+      REAPER_INTERVAL_MS: "2000"
+      REAPER_BATCH_SIZE: "50"
+      REAPER_BASE_BACKOFF_MS: "1000"
+      SSE_POLL_INTERVAL_MS: "200"
+      SSE_HEARTBEAT_INTERVAL_SEC: "10"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz >/dev/null 2>&1 || exit 1"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+      start_period: 2s
+
+  worker-1:
+    build:
+      context: .
+      target: worker
+    image: crucible-worker:latest
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      DATABASE_URL: postgres://crucible:crucible@postgres:5432/crucible?sslmode=disable
+      WORKER_ID: worker-1
+      WORKER_RUNTIME_MODE: docker
+      WORKER_CONCURRENCY: "4"
+      LEASE_TTL_MS: "15000"
+      HEARTBEAT_INTERVAL_MS: "5000"
+      POLL_INTERVAL_MS: "500"
+      SHUTDOWN_GRACE_SEC: "15"
+      DOCKER_ALLOWED_IMAGES: python:3.12-alpine,alpine:3.20
+    depends_on:
+      postgres:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+
+  worker-2:
+    build:
+      context: .
+      target: worker
+    image: crucible-worker:latest
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      DATABASE_URL: postgres://crucible:crucible@postgres:5432/crucible?sslmode=disable
+      WORKER_ID: worker-2
+      WORKER_RUNTIME_MODE: docker
+      WORKER_CONCURRENCY: "4"
+      LEASE_TTL_MS: "15000"
+      HEARTBEAT_INTERVAL_MS: "5000"
+      POLL_INTERVAL_MS: "500"
+      SHUTDOWN_GRACE_SEC: "15"
+      DOCKER_ALLOWED_IMAGES: python:3.12-alpine,alpine:3.20
+    depends_on:
+      postgres:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+
 volumes:
   crucible_pgdata:

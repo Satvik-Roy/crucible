@@ -78,17 +78,22 @@ func (s *Store) Ping(ctx context.Context) error {
 }
 
 // CreateRun validates the DAG specification and atomically persists the run, tasks, and edges.
-// When IdempotencyKey is provided, duplicate calls with matching payloads return the existing run,
-// while mismatched payloads return domain.ErrConflict.
 func (s *Store) CreateRun(ctx context.Context, req domain.CreateRunRequest) (*domain.Run, error) {
+	run, _, err := s.CreateRunWithStatus(ctx, req)
+	return run, err
+}
+
+// CreateRunWithStatus creates a new run (returning created=true) or replays an existing idempotent run
+// (returning created=false). Mismatched payloads for an existing IdempotencyKey return domain.ErrConflict.
+func (s *Store) CreateRunWithStatus(ctx context.Context, req domain.CreateRunRequest) (*domain.Run, bool, error) {
 	dag, err := domain.ValidateCreateRunRequest(req)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	reqHash, err := hashCreateRunRequest(req)
 	if err != nil {
-		return nil, fmt.Errorf("hash create run request: %w", err)
+		return nil, false, fmt.Errorf("hash create run request: %w", err)
 	}
 
 	idemKey := strings.TrimSpace(req.IdempotencyKey)
@@ -99,7 +104,7 @@ func (s *Store) CreateRun(ctx context.Context, req domain.CreateRunRequest) (*do
 
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("begin create run tx: %w", err)
+		return nil, false, fmt.Errorf("begin create run tx: %w", err)
 	}
 	defer func() {
 		_ = tx.Rollback(ctx)
@@ -116,10 +121,11 @@ func (s *Store) CreateRun(ctx context.Context, req domain.CreateRunRequest) (*do
 		`, runID, strings.TrimSpace(req.Name), *idemKeyPtr, reqHash).Scan(&insertedID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			_ = tx.Rollback(ctx)
-			return s.getExistingIdempotentRun(ctx, *idemKeyPtr, reqHash)
+			existing, lookupErr := s.getExistingIdempotentRun(ctx, *idemKeyPtr, reqHash)
+			return existing, false, lookupErr
 		}
 		if err != nil {
-			return nil, fmt.Errorf("insert run with idempotency key: %w", err)
+			return nil, false, fmt.Errorf("insert run with idempotency key: %w", err)
 		}
 	} else {
 		_, err = tx.Exec(ctx, `
@@ -127,7 +133,7 @@ func (s *Store) CreateRun(ctx context.Context, req domain.CreateRunRequest) (*do
 			VALUES ($1, $2, 'pending')
 		`, runID, strings.TrimSpace(req.Name))
 		if err != nil {
-			return nil, fmt.Errorf("insert run: %w", err)
+			return nil, false, fmt.Errorf("insert run: %w", err)
 		}
 	}
 
@@ -162,7 +168,7 @@ func (s *Store) CreateRun(ctx context.Context, req domain.CreateRunRequest) (*do
 		}
 		envJSON, err := json.Marshal(envMap)
 		if err != nil {
-			return nil, fmt.Errorf("marshal task %q env: %w", spec.Key, err)
+			return nil, false, fmt.Errorf("marshal task %q env: %w", spec.Key, err)
 		}
 
 		networkDisabled := true
@@ -181,7 +187,7 @@ func (s *Store) CreateRun(ctx context.Context, req domain.CreateRunRequest) (*do
 			spec.CPUMillicores, spec.MemoryMB, spec.PIDsLimit, spec.TimeoutSeconds,
 			networkDisabled, state, spec.MaxAttempts)
 		if err != nil {
-			return nil, fmt.Errorf("insert task %q: %w", spec.Key, err)
+			return nil, false, fmt.Errorf("insert task %q: %w", spec.Key, err)
 		}
 	}
 
@@ -192,24 +198,24 @@ func (s *Store) CreateRun(ctx context.Context, req domain.CreateRunRequest) (*do
 			INSERT INTO task_edges (run_id, parent_task_id, child_task_id)
 			VALUES ($1, $2, $3)
 		`, runID, parentID, childID); err != nil {
-			return nil, fmt.Errorf("insert edge %s->%s: %w", edge.ParentKey, edge.ChildKey, err)
+			return nil, false, fmt.Errorf("insert edge %s->%s: %w", edge.ParentKey, edge.ChildKey, err)
 		}
 	}
 
 	run, err := getRunWithQueries(ctx, tx, runID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	if err := notifyTasksReadyTx(ctx, tx); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return nil, fmt.Errorf("commit create run tx: %w", err)
+		return nil, false, fmt.Errorf("commit create run tx: %w", err)
 	}
 
-	return run, nil
+	return run, true, nil
 }
 
 func (s *Store) getExistingIdempotentRun(ctx context.Context, idemKey, reqHash string) (*domain.Run, error) {
@@ -232,13 +238,40 @@ func (s *Store) getExistingIdempotentRun(ctx context.Context, idemKey, reqHash s
 	return s.GetRun(ctx, existingID)
 }
 
-// GetRun returns a Run with its tasks and DAG edges, or domain.ErrNotFound if absent.
+// GetRun returns a Run with its tasks, task summary, and DAG edges, or domain.ErrNotFound if absent.
 func (s *Store) GetRun(ctx context.Context, runID uuid.UUID) (*domain.Run, error) {
 	return getRunWithQueries(ctx, s.pool, runID)
 }
 
-// ListRuns returns runs ordered from newest to oldest.
+// GetTask returns a single Task by ID, or domain.ErrNotFound if absent.
+func (s *Store) GetTask(ctx context.Context, taskID uuid.UUID) (*domain.Task, error) {
+	task, err := scanTask(s.pool.QueryRow(ctx, `
+		SELECT id, run_id, task_key, name, runtime, image, command, env,
+		       cpu_millicores, memory_mb, pids_limit, timeout_seconds,
+		       network_disabled, state, attempt, max_attempts, lease_epoch,
+		       worker_id, lease_expires_at, available_at, exit_code,
+		       error_message, output_truncated, created_at, started_at,
+		       finished_at, updated_at
+		FROM tasks
+		WHERE id = $1
+	`, taskID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, domain.ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get task %s: %w", taskID, err)
+	}
+	return &task, nil
+}
+
+// ListRuns returns runs ordered from newest to oldest with per-run task state summaries.
 func (s *Store) ListRuns(ctx context.Context, limit, offset int) ([]domain.Run, error) {
+	return s.ListRunsFiltered(ctx, "", limit, offset)
+}
+
+// ListRunsFiltered returns runs optionally filtered by status, ordered newest to oldest,
+// including per-run task state summary counts.
+func (s *Store) ListRunsFiltered(ctx context.Context, status string, limit, offset int) ([]domain.Run, error) {
 	if limit <= 0 {
 		limit = 50
 	}
@@ -250,11 +283,22 @@ func (s *Store) ListRuns(ctx context.Context, limit, offset int) ([]domain.Run, 
 	}
 
 	rows, err := s.pool.Query(ctx, `
-		SELECT id, name, idempotency_key, status, created_at, started_at, finished_at, updated_at
-		FROM runs
-		ORDER BY created_at DESC, id DESC
-		LIMIT $1 OFFSET $2
-	`, limit, offset)
+		SELECT r.id, r.name, r.idempotency_key, r.status,
+		       r.created_at, r.started_at, r.finished_at, r.updated_at,
+		       COUNT(t.id)::int AS total_tasks,
+		       COUNT(*) FILTER (WHERE t.state = 'pending')::int AS pending_tasks,
+		       COUNT(*) FILTER (WHERE t.state = 'ready')::int AS ready_tasks,
+		       COUNT(*) FILTER (WHERE t.state = 'running')::int AS running_tasks,
+		       COUNT(*) FILTER (WHERE t.state = 'succeeded')::int AS succeeded_tasks,
+		       COUNT(*) FILTER (WHERE t.state = 'failed')::int AS failed_tasks,
+		       COUNT(*) FILTER (WHERE t.state = 'dead_letter')::int AS dead_letter_tasks
+		FROM runs r
+		LEFT JOIN tasks t ON t.run_id = r.id
+		WHERE ($1 = '' OR r.status = $1)
+		GROUP BY r.id
+		ORDER BY r.created_at DESC, r.id DESC
+		LIMIT $2 OFFSET $3
+	`, strings.TrimSpace(status), limit, offset)
 	if err != nil {
 		return nil, fmt.Errorf("list runs: %w", err)
 	}
@@ -263,18 +307,87 @@ func (s *Store) ListRuns(ctx context.Context, limit, offset int) ([]domain.Run, 
 	runs := make([]domain.Run, 0)
 	for rows.Next() {
 		var r domain.Run
+		var summary domain.RunTaskSummary
 		if err := rows.Scan(
 			&r.ID, &r.Name, &r.IdempotencyKey, &r.Status,
 			&r.CreatedAt, &r.StartedAt, &r.FinishedAt, &r.UpdatedAt,
+			&summary.Total, &summary.Pending, &summary.Ready,
+			&summary.Running, &summary.Succeeded, &summary.Failed, &summary.DeadLetter,
 		); err != nil {
 			return nil, fmt.Errorf("scan run: %w", err)
 		}
+		r.TaskSummary = &summary
 		runs = append(runs, r)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate runs: %w", err)
 	}
 	return runs, nil
+}
+
+// GetSystemMetrics returns aggregated run counts by status, task counts by state, and active worker count.
+func (s *Store) GetSystemMetrics(ctx context.Context) (*domain.SystemMetrics, error) {
+	metrics := &domain.SystemMetrics{
+		RunsByStatus: map[string]int64{
+			domain.RunStatusPending:   0,
+			domain.RunStatusRunning:   0,
+			domain.RunStatusSucceeded: 0,
+			domain.RunStatusFailed:    0,
+			domain.RunStatusCancelled: 0,
+		},
+		TasksByState: map[string]int64{
+			domain.TaskStatusPending:    0,
+			domain.TaskStatusReady:      0,
+			domain.TaskStatusRunning:    0,
+			domain.TaskStatusSucceeded:  0,
+			domain.TaskStatusFailed:     0,
+			domain.TaskStatusDeadLetter: 0,
+		},
+	}
+
+	runRows, err := s.pool.Query(ctx, `SELECT status, COUNT(*)::bigint FROM runs GROUP BY status`)
+	if err != nil {
+		return nil, fmt.Errorf("query run metrics: %w", err)
+	}
+	defer runRows.Close()
+	for runRows.Next() {
+		var status string
+		var cnt int64
+		if err := runRows.Scan(&status, &cnt); err != nil {
+			return nil, fmt.Errorf("scan run metric: %w", err)
+		}
+		metrics.RunsByStatus[status] = cnt
+	}
+	if err := runRows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate run metrics: %w", err)
+	}
+
+	taskRows, err := s.pool.Query(ctx, `SELECT state, COUNT(*)::bigint FROM tasks GROUP BY state`)
+	if err != nil {
+		return nil, fmt.Errorf("query task metrics: %w", err)
+	}
+	defer taskRows.Close()
+	for taskRows.Next() {
+		var state string
+		var cnt int64
+		if err := taskRows.Scan(&state, &cnt); err != nil {
+			return nil, fmt.Errorf("scan task metric: %w", err)
+		}
+		metrics.TasksByState[state] = cnt
+	}
+	if err := taskRows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate task metrics: %w", err)
+	}
+
+	if err := s.pool.QueryRow(ctx, `
+		SELECT COUNT(*)::bigint
+		FROM workers
+		WHERE status = 'active'
+	`).Scan(&metrics.ActiveWorkers); err != nil {
+		return nil, fmt.Errorf("query active worker count: %w", err)
+	}
+
+	return metrics, nil
 }
 
 type queryable interface {
@@ -316,10 +429,26 @@ func getRunWithQueries(ctx context.Context, q queryable, runID uuid.UUID) (*doma
 	defer taskRows.Close()
 
 	tasks := make([]domain.Task, 0)
+	summary := &domain.RunTaskSummary{}
 	for taskRows.Next() {
 		task, err := scanTask(taskRows)
 		if err != nil {
 			return nil, fmt.Errorf("scan task for run %s: %w", runID, err)
+		}
+		summary.Total++
+		switch task.State {
+		case domain.TaskStatusPending:
+			summary.Pending++
+		case domain.TaskStatusReady:
+			summary.Ready++
+		case domain.TaskStatusRunning:
+			summary.Running++
+		case domain.TaskStatusSucceeded:
+			summary.Succeeded++
+		case domain.TaskStatusFailed:
+			summary.Failed++
+		case domain.TaskStatusDeadLetter:
+			summary.DeadLetter++
 		}
 		tasks = append(tasks, task)
 	}
@@ -327,6 +456,7 @@ func getRunWithQueries(ctx context.Context, q queryable, runID uuid.UUID) (*doma
 		return nil, fmt.Errorf("iterate tasks for run %s: %w", runID, err)
 	}
 	r.Tasks = tasks
+	r.TaskSummary = summary
 
 	edgeRows, err := q.Query(ctx, `
 		SELECT run_id, parent_task_id, child_task_id

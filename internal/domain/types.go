@@ -62,18 +62,39 @@ var (
 	ErrConflict          = errors.New("conflict")
 )
 
+// RunTaskSummary aggregates per-state task counts for a Run.
+type RunTaskSummary struct {
+	Total      int `json:"total"`
+	Pending    int `json:"pending"`
+	Ready      int `json:"ready"`
+	Running    int `json:"running"`
+	Succeeded  int `json:"succeeded"`
+	Failed     int `json:"failed"`
+	DeadLetter int `json:"dead_letter"`
+}
+
 // Run represents a DAG execution run.
 type Run struct {
-	ID             uuid.UUID  `json:"id"`
-	Name           string     `json:"name"`
-	IdempotencyKey *string    `json:"idempotency_key,omitempty"`
-	Status         string     `json:"status"`
-	CreatedAt      time.Time  `json:"created_at"`
-	StartedAt      *time.Time `json:"started_at,omitempty"`
-	FinishedAt     *time.Time `json:"finished_at,omitempty"`
-	UpdatedAt      time.Time  `json:"updated_at"`
-	Tasks          []Task     `json:"tasks,omitempty"`
-	Edges          []TaskEdge `json:"edges,omitempty"`
+	ID             uuid.UUID       `json:"id"`
+	Name           string          `json:"name"`
+	IdempotencyKey *string         `json:"idempotency_key,omitempty"`
+	Status         string          `json:"status"`
+	CreatedAt      time.Time       `json:"created_at"`
+	StartedAt      *time.Time      `json:"started_at,omitempty"`
+	FinishedAt     *time.Time      `json:"finished_at,omitempty"`
+	UpdatedAt      time.Time       `json:"updated_at"`
+	TaskSummary    *RunTaskSummary `json:"task_summary,omitempty"`
+	Tasks          []Task          `json:"tasks,omitempty"`
+	Edges          []TaskEdge      `json:"edges,omitempty"`
+}
+
+// SystemMetrics summarizes cluster-wide run, task, worker, and reaper telemetry.
+type SystemMetrics struct {
+	RunsByStatus      map[string]int64 `json:"runs_by_status"`
+	TasksByState      map[string]int64 `json:"tasks_by_state"`
+	ActiveWorkers     int64            `json:"active_workers"`
+	ReapedLeasesTotal int64            `json:"reaped_leases_total"`
+	ReaperErrorsTotal int64            `json:"reaper_errors_total"`
 }
 
 // Task represents an individual unit of work within a Run DAG.

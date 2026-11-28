@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Crucible — Distributed Sandboxed AI Eval &amp; DAG Engine</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">C</div>
+      <div>
+        <h1>CRUCIBLE</h1>
+        <p class="subtitle">Distributed Sandboxed AI Eval &amp; DAG Execution Console</p>
+      </div>
+    </div>
+    <div class="metrics-bar" id="metrics-bar">
+      <div class="metric-pill"><span class="metric-label">Running</span><span class="metric-val" id="m-runs-running">0</span></div>
+      <div class="metric-pill"><span class="metric-label">Succeeded</span><span class="metric-val ok" id="m-runs-succeeded">0</span></div>
+      <div class="metric-pill"><span class="metric-label">Failed</span><span class="metric-val err" id="m-runs-failed">0</span></div>
+      <div class="metric-pill"><span class="metric-label">Tasks Running</span><span class="metric-val" id="m-tasks-running">0</span></div>
+      <div class="metric-pill"><span class="metric-label">Workers</span><span class="metric-val ok" id="m-workers">0</span></div>
+      <div class="metric-pill"><span class="metric-label">Reaped Leases</span><span class="metric-val warn" id="m-reaped">0</span></div>
+    </div>
+  </header>
+
+  <section class="fleet-strip">
+    <span class="strip-title">Active Worker Fleet</span>
+    <div id="worker-fleet" class="fleet-list">
+      <span class="muted">Loading workers...</span>
+    </div>
+  </section>
+
+  <main class="layout">
+    <aside class="left-col">
+      <section class="panel">
+        <div class="panel-header">
+          <h2>Launch DAG Run</h2>
+          <div class="presets">
+            <button class="btn btn-ghost" data-preset="eval">Python Eval DAG</button>
+            <button class="btn btn-ghost" data-preset="adversarial">Adversarial Suite</button>
+            <button class="btn btn-ghost" data-preset="dlq">DLQ Replay Demo</button>
+          </div>
+        </div>
+        <div class="composer">
+          <div class="composer-row">
+            <input id="idempotency-key" type="text" placeholder="Optional Idempotency-Key">
+            <button id="submit-run-btn" class="btn btn-primary">Submit Run</button>
+          </div>
+          <textarea id="dag-json" spellcheck="false"></textarea>
+          <div id="submit-feedback" class="feedback hidden"></div>
+        </div>
+      </section>
+
+      <section class="panel runs-panel">
+        <div class="panel-header">
+          <h2>Recent Runs</h2>
+          <select id="status-filter">
+            <option value="">All Statuses</option>
+            <option value="pending">Pending</option>
+            <option value="running">Running</option>
+            <option value="succeeded">Succeeded</option>
+            <option value="failed">Failed</option>
+          </select>
+        </div>
+        <div id="runs-list" class="runs-list">
+          <div class="muted">No runs yet.</div>
+        </div>
+      </section>
+    </aside>
+
+    <section class="right-col">
+      <section class="panel dag-panel">
+        <div class="panel-header">
+          <div>
+            <h2 id="selected-run-title">Select a Run</h2>
+            <p class="muted small" id="selected-run-meta">Click a run on the left or launch a preset to inspect its live DAG.</p>
+          </div>
+          <div id="selected-run-badge"></div>
+        </div>
+        <div class="dag-viewport" id="dag-viewport">
+          <svg id="dag-svg" class="dag-svg"></svg>
+        </div>
+      </section>
+
+      <section class="panel log-panel">
+        <div class="panel-header">
+          <div class="log-title-group">
+            <h2>Live Task Logs (SSE)</h2>
+            <span id="selected-task-info" class="muted small">Click any DAG node to stream stdout / stderr / system logs</span>
+          </div>
+          <div class="log-controls">
+            <span id="sse-status" class="badge badge-idle">idle</span>
+            <button id="clear-logs-btn" class="btn btn-ghost btn-xs">Clear</button>
+          </div>
+        </div>
+        <pre id="log-terminal" class="log-terminal"></pre>
+      </section>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

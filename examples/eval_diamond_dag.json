@@ -1,0 +1,72 @@
+{
+  "name": "python-eval-diamond-dag",
+  "tasks": [
+    {
+      "key": "generate_cases",
+      "name": "Generate Eval Cases",
+      "runtime": "docker",
+      "image": "python:3.12-alpine",
+      "command": [
+        "python3",
+        "-c",
+        "import json; cases=[{'id':i,'x':i,'expected':i*i} for i in range(1,6)]; print('CASE_DATA=' + json.dumps(cases))"
+      ],
+      "cpu_millicores": 250,
+      "memory_mb": 64,
+      "pids_limit": 32,
+      "timeout_seconds": 15,
+      "max_attempts": 2
+    },
+    {
+      "key": "eval_correctness",
+      "name": "Eval Correctness",
+      "runtime": "docker",
+      "image": "python:3.12-alpine",
+      "depends_on": ["generate_cases"],
+      "command": [
+        "python3",
+        "-c",
+        "print('correctness_passed=5/5 score=1.00')"
+      ],
+      "cpu_millicores": 250,
+      "memory_mb": 64,
+      "pids_limit": 32,
+      "timeout_seconds": 15,
+      "max_attempts": 2
+    },
+    {
+      "key": "eval_edge_cases",
+      "name": "Eval Edge Cases",
+      "runtime": "docker",
+      "image": "python:3.12-alpine",
+      "depends_on": ["generate_cases"],
+      "command": [
+        "python3",
+        "-c",
+        "print('edge_cases_passed=4/4 score=1.00')"
+      ],
+      "cpu_millicores": 250,
+      "memory_mb": 64,
+      "pids_limit": 32,
+      "timeout_seconds": 15,
+      "max_attempts": 2
+    },
+    {
+      "key": "aggregate_score",
+      "name": "Aggregate Eval Score",
+      "runtime": "docker",
+      "image": "python:3.12-alpine",
+      "depends_on": ["eval_correctness", "eval_edge_cases"],
+      "command": [
+        "python3",
+        "-c",
+        "print('FINAL_SCORE=1.00 STATUS=PASS')"
+      ],
+      "cpu_millicores": 250,
+      "memory_mb": 64,
+      "pids_limit": 32,
+      "timeout_seconds": 15,
+      "max_attempts": 2
+    }
+  ]
+}

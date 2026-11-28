@@ -1,0 +1,38 @@
+{
+  "name": "dlq-replay-demo",
+  "tasks": [
+    {
+      "key": "flaky_root",
+      "name": "Deterministic Fail Root",
+      "runtime": "docker",
+      "image": "python:3.12-alpine",
+      "command": [
+        "python3",
+        "-c",
+        "import sys; print('attempt failing deliberately', file=sys.stderr); sys.exit(2)"
+      ],
+      "cpu_millicores": 250,
+      "memory_mb": 64,
+      "pids_limit": 16,
+      "timeout_seconds": 10,
+      "max_attempts": 1
+    },
+    {
+      "key": "downstream_eval",
+      "name": "Downstream Eval",
+      "runtime": "docker",
+      "image": "python:3.12-alpine",
+      "depends_on": ["flaky_root"],
+      "command": [
+        "python3",
+        "-c",
+        "print('downstream recovered!')"
+      ],
+      "cpu_millicores": 250,
+      "memory_mb": 64,
+      "pids_limit": 16,
+      "timeout_seconds": 10,
+      "max_attempts": 1
+    }
+  ]
+}

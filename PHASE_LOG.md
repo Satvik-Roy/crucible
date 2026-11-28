@@ -1,10 +1,11 @@
 # Crucible — Phase Log
 
 ## Live System Snapshot
-- **Current Phase:** Phase 2 Complete (Worker Pool, LISTEN/NOTIFY, Hardened Docker & Local Runtimes, Bounded Logs)
+- **Current Phase:** Phase 3 Complete (HTTP/SSE Control Plane, Background Reaper, Embedded Web UI, Multi-Stage Docker Compose Stack)
 - **Go / DB / Runtime Stack:** Go 1.23+ (`go1.26.8`), PostgreSQL 16 (`postgres:16-alpine`, port `5433`), Docker Engine `29.1.3` (`github.com/docker/docker v28.5.2+incompatible`), `pgx/v5`, `golangci-lint v2.15.0`
-- **Implemented Packages:** `internal/config`, `internal/domain`, `internal/store` (+ `002_task_runtime.sql`, `workers.go`, runtime-filtered `ClaimNextTask`, `pg_notify('crucible_tasks', '')`), `internal/sandbox` (`BoundedLogSink`, `DockerRuntime`, `LocalRuntime`), `internal/worker` (`Pool`), `cmd/worker`
-- **Verification Status:** `golangci-lint run ./...` (0 issues); `go test -v -race -count=1 ./...` (6 domain unit tests, 3 bounded-log unit tests, 7 store tests, 7 Docker/local/worker integration tests PASS); `go build ./cmd/worker` PASS; 0 orphan `crucible.managed=true` containers
+- **Implemented Packages:** `internal/config` (`WorkerConfig`, `APIConfig`), `internal/domain`, `internal/store`, `internal/sandbox`, `internal/worker`, `internal/api` (`Server`, `ReaperLoop`, REST + SSE log streaming), `web` (embedded zero-build UI), `cmd/api`, `cmd/worker`
+- **Container Stack:** `crucible-api:latest` (`19MB`, non-root `crucible` user on `:8080`), `crucible-worker:latest` (`19.8MB`, 2 Docker-mode workers `worker-1`/`worker-2`), `postgres:16-alpine`
+- **Verification Status:** `golangci-lint run ./...` (0 issues); `go test -v -race -count=1 ./...` (6 domain tests, 3 sandbox tests, 18 integration tests incl. API/SSE/ReaperLoop PASS); `docker compose up -d --build --wait` + live Python eval diamond DAG & adversarial smoke suite PASS; 0 orphan `crucible.managed=true` containers
 
 ---
 
@@ -21,3 +22,10 @@
 - Implemented `internal/sandbox`: `BoundedLogSink` (atomic cap, NUL/UTF-8 sanitization, single system truncation notice, non-blocking drain), `DockerRuntime` (attach-before-start, `MemorySwap=Memory`, `ReadonlyRootfs`, `CapDrop=ALL`, `NetworkMode=none`, `crucible.*` labels, `CleanupOrphans`), and `LocalRuntime` (`Setpgid` + `-pgid` `SIGKILL`).
 - Implemented `internal/worker.Pool` (standalone `pgx.Connect` `LISTEN crucible_tasks`, fenced per-task heartbeat canceling `execCtx` on `ErrLeaseLost`, fresh 5s flush/completion ctx, graceful drain) and `cmd/worker`.
 - Verified: `golangci-lint run ./...` -> 0 issues; `DATABASE_URL="postgres://crucible:crucible@127.0.0.1:5433/crucible?sslmode=disable" go test -v -race -count=1 ./...` -> PASS (`domain`, `sandbox`, 14 integration tests incl. OOM/fork/flood/network/timeout/Python diamond DAG/local pgid kill); `go build ./cmd/worker` PASS; 0 orphan containers.
+
+### Phase 3 — HTTP/SSE Control Plane, Reaper Loop, Embedded Web Console & Compose Stack (2026-11-28)
+- Added `APIConfig` (`internal/config`), `RunTaskSummary`/`SystemMetrics` (`internal/domain`), and `CreateRunWithStatus`, `GetTask`, `ListRunsFiltered`, `GetSystemMetrics` (`internal/store`).
+- Implemented `internal/api` (`Server` with Go 1.22+ `http.ServeMux`, 1 MiB body limit, `Unwrap()` logging wrapper, `WriteTimeout=0`, SSE `/v1/tasks/{id}/logs/stream` honoring `Last-Event-ID`/`after_id` with final drain + `event: done`, and `ReaperLoop`) + `cmd/api`.
+- Built zero-build embedded UI (`web/embed.go`, `index.html`, `styles.css`, `app.js`) with live metrics/worker chips, 1-click presets, topological SVG DAG renderer, DLQ replay, and SSE log terminal, plus `examples/` JSON payloads.
+- Added multi-stage `Dockerfile` (`crucible-api:latest` `19MB`, `crucible-worker:latest` `19.8MB`), updated `docker-compose.yml` (`postgres`, `api`, `worker-1`, `worker-2`) and `Makefile`, and added `tests/integration/api_sse_test.go`.
+- Verified: `golangci-lint run ./...` -> 0 issues; `go test -v -race -count=1 ./...` -> all unit + 18 integration tests PASS; `docker compose up -d --build --wait` live smoke suite (`/healthz` 200, 2 workers, eval diamond `succeeded`, adversarial OOM 137 / fork contained / flood `output_truncated=true` / network blocked, 0 orphan `crucible.managed=true` containers).

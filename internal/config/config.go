@@ -24,6 +24,17 @@ const (
 	DefaultLogFlushBatchBytes    = 8192
 )
 
+// Default API control-plane configuration values.
+const (
+	DefaultAPIAddr                 = ":8080"
+	DefaultReaperIntervalMS        = 2000
+	DefaultReaperBatchSize         = 50
+	DefaultReaperBaseBackoffMS     = 1000
+	DefaultSSEPollIntervalMS       = 250
+	DefaultSSEHeartbeatIntervalSec = 10
+	DefaultShutdownTimeoutSec      = 10
+)
+
 // WorkerConfig holds validated runtime configuration for a Crucible worker node.
 type WorkerConfig struct {
 	DatabaseURL           string
@@ -38,6 +49,18 @@ type WorkerConfig struct {
 	LogFlushInterval      time.Duration
 	LogFlushBatchBytes    int
 	DockerAllowedImages   []string
+}
+
+// APIConfig holds validated configuration for the Crucible HTTP/SSE control plane and reaper.
+type APIConfig struct {
+	DatabaseURL          string
+	APIAddr              string
+	ReaperInterval       time.Duration
+	ReaperBatchSize      int
+	ReaperBaseBackoff    time.Duration
+	SSEPollInterval      time.Duration
+	SSEHeartbeatInterval time.Duration
+	StaticDir            string
 }
 
 // LoadWorkerConfigFromEnv parses and validates WorkerConfig from process environment variables.
@@ -207,4 +230,88 @@ func (c WorkerConfig) AllowedRuntimes() []domain.Runtime {
 	default:
 		return nil
 	}
+}
+
+// LoadAPIConfigFromEnv parses and validates APIConfig from process environment variables.
+func LoadAPIConfigFromEnv() (APIConfig, error) {
+	cfg := APIConfig{
+		DatabaseURL:          strings.TrimSpace(os.Getenv("DATABASE_URL")),
+		APIAddr:              DefaultAPIAddr,
+		ReaperInterval:       DefaultReaperIntervalMS * time.Millisecond,
+		ReaperBatchSize:      DefaultReaperBatchSize,
+		ReaperBaseBackoff:    DefaultReaperBaseBackoffMS * time.Millisecond,
+		SSEPollInterval:      DefaultSSEPollIntervalMS * time.Millisecond,
+		SSEHeartbeatInterval: DefaultSSEHeartbeatIntervalSec * time.Second,
+		StaticDir:            strings.TrimSpace(os.Getenv("STATIC_DIR")),
+	}
+
+	if v := strings.TrimSpace(os.Getenv("API_ADDR")); v != "" {
+		cfg.APIAddr = v
+	}
+	if v := strings.TrimSpace(os.Getenv("REAPER_INTERVAL_MS")); v != "" {
+		ms, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			return APIConfig{}, fmt.Errorf("parse REAPER_INTERVAL_MS: %w", err)
+		}
+		cfg.ReaperInterval = time.Duration(ms) * time.Millisecond
+	}
+	if v := strings.TrimSpace(os.Getenv("REAPER_BATCH_SIZE")); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil {
+			return APIConfig{}, fmt.Errorf("parse REAPER_BATCH_SIZE: %w", err)
+		}
+		cfg.ReaperBatchSize = n
+	}
+	if v := strings.TrimSpace(os.Getenv("REAPER_BASE_BACKOFF_MS")); v != "" {
+		ms, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			return APIConfig{}, fmt.Errorf("parse REAPER_BASE_BACKOFF_MS: %w", err)
+		}
+		cfg.ReaperBaseBackoff = time.Duration(ms) * time.Millisecond
+	}
+	if v := strings.TrimSpace(os.Getenv("SSE_POLL_INTERVAL_MS")); v != "" {
+		ms, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			return APIConfig{}, fmt.Errorf("parse SSE_POLL_INTERVAL_MS: %w", err)
+		}
+		cfg.SSEPollInterval = time.Duration(ms) * time.Millisecond
+	}
+	if v := strings.TrimSpace(os.Getenv("SSE_HEARTBEAT_INTERVAL_SEC")); v != "" {
+		sec, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			return APIConfig{}, fmt.Errorf("parse SSE_HEARTBEAT_INTERVAL_SEC: %w", err)
+		}
+		cfg.SSEHeartbeatInterval = time.Duration(sec) * time.Second
+	}
+
+	if err := cfg.Validate(); err != nil {
+		return APIConfig{}, err
+	}
+	return cfg, nil
+}
+
+// Validate verifies all API control-plane configuration bounds.
+func (c APIConfig) Validate() error {
+	if strings.TrimSpace(c.DatabaseURL) == "" {
+		return fmt.Errorf("DATABASE_URL is required")
+	}
+	if strings.TrimSpace(c.APIAddr) == "" {
+		return fmt.Errorf("API_ADDR must not be empty")
+	}
+	if c.ReaperInterval < 10*time.Millisecond {
+		return fmt.Errorf("REAPER_INTERVAL_MS=%s must be >= 10ms", c.ReaperInterval)
+	}
+	if c.ReaperBatchSize < 1 {
+		return fmt.Errorf("REAPER_BATCH_SIZE=%d must be >= 1", c.ReaperBatchSize)
+	}
+	if c.ReaperBaseBackoff < 0 {
+		return fmt.Errorf("REAPER_BASE_BACKOFF_MS=%s must be >= 0", c.ReaperBaseBackoff)
+	}
+	if c.SSEPollInterval < 10*time.Millisecond {
+		return fmt.Errorf("SSE_POLL_INTERVAL_MS=%s must be >= 10ms", c.SSEPollInterval)
+	}
+	if c.SSEHeartbeatInterval < 1*time.Second {
+		return fmt.Errorf("SSE_HEARTBEAT_INTERVAL_SEC=%s must be >= 1s", c.SSEHeartbeatInterval)
+	}
+	return nil
 }

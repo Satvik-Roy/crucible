@@ -1,0 +1,70 @@
+{
+  "name": "adversarial-sandbox-suite",
+  "tasks": [
+    {
+      "key": "oom_bomb",
+      "name": "OOM Bomb (32MB)",
+      "runtime": "docker",
+      "image": "python:3.12-alpine",
+      "command": [
+        "python3",
+        "-c",
+        "x = bytearray(64 * 1024 * 1024); print(len(x))"
+      ],
+      "cpu_millicores": 500,
+      "memory_mb": 32,
+      "pids_limit": 32,
+      "timeout_seconds": 15,
+      "max_attempts": 1
+    },
+    {
+      "key": "fork_bomb",
+      "name": "Fork Bomb (PIDs=16)",
+      "runtime": "docker",
+      "image": "python:3.12-alpine",
+      "command": [
+        "python3",
+        "-c",
+        "import os, time\nfor _ in range(64):\n    pid = os.fork()\n    if pid == 0:\n        time.sleep(5)\n        os._exit(0)"
+      ],
+      "cpu_millicores": 500,
+      "memory_mb": 64,
+      "pids_limit": 16,
+      "timeout_seconds": 4,
+      "max_attempts": 1
+    },
+    {
+      "key": "stdout_flood",
+      "name": "2 MiB Stdout + NUL Flood",
+      "runtime": "docker",
+      "image": "python:3.12-alpine",
+      "command": [
+        "python3",
+        "-c",
+        "import sys; sys.stdout.buffer.write(b'A\\x00' * (1024 * 1024)); sys.stdout.buffer.flush()"
+      ],
+      "cpu_millicores": 500,
+      "memory_mb": 64,
+      "pids_limit": 32,
+      "timeout_seconds": 15,
+      "max_attempts": 1
+    },
+    {
+      "key": "network_exfil",
+      "name": "Blocked Network Exfil",
+      "runtime": "docker",
+      "image": "python:3.12-alpine",
+      "command": [
+        "python3",
+        "-c",
+        "import socket; socket.create_connection(('1.1.1.1', 80), timeout=2)"
+      ],
+      "cpu_millicores": 250,
+      "memory_mb": 64,
+      "pids_limit": 16,
+      "timeout_seconds": 10,
+      "max_attempts": 1,
+      "network_disabled": true
+    }
+  ]
+}

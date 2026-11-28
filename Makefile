@@ -1,6 +1,6 @@
 DATABASE_URL ?= postgres://crucible:crucible@127.0.0.1:5433/crucible?sslmode=disable
 
-.PHONY: db-up db-down lint test test-integration build-worker
+.PHONY: db-up db-down lint test test-integration build-worker build-api build up down
 
 db-up:
 	docker compose up -d --wait postgres
@@ -19,3 +19,14 @@ test-integration:
 
 build-worker:
 	go build -o bin/crucible-worker ./cmd/worker
+
+build-api:
+	go build -o bin/crucible-api ./cmd/api
+
+build: build-api build-worker
+
+up:
+	docker compose up -d --build --wait
+
+down:
+	docker compose down
