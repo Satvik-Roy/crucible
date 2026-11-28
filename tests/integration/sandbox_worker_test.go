@@ -496,3 +496,112 @@ func TestLocalRuntime_ProcessGroupKillSubshellOnTimeout(t *testing.T) {
 	}
 	t.Fatalf("child subshell pid %d is still alive after LocalRuntime timeout kill", childPID)
 }
+
+func TestDockerCleanupOrphans_WorkerIsolationNoFratricide(t *testing.T) {
+	dockerCli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
+	if err != nil {
+		t.Fatalf("create docker client: %v", err)
+	}
+	defer func() {
+		_ = dockerCli.Close()
+	}()
+
+	w1ID := "fratricide-w1-" + uuid.NewString()[:8]
+	w2ID := "fratricide-w2-" + uuid.NewString()[:8]
+
+	rtW1, err := sandbox.NewDockerRuntime(w1ID, []string{"alpine:3.20"})
+	if err != nil {
+		t.Fatalf("NewDockerRuntime(w1): %v", err)
+	}
+	defer func() {
+		_ = rtW1.Close()
+	}()
+
+	rtW2, err := sandbox.NewDockerRuntime(w2ID, []string{"alpine:3.20"})
+	if err != nil {
+		t.Fatalf("NewDockerRuntime(w2): %v", err)
+	}
+	defer func() {
+		_ = rtW2.Close()
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	// Create and start an active container owned by worker-1.
+	w1Resp, err := dockerCli.ContainerCreate(ctx, &container.Config{
+		Image: "alpine:3.20",
+		Cmd:   []string{"sh", "-c", "sleep 30"},
+		Labels: map[string]string{
+			"crucible.managed":   "true",
+			"crucible.worker_id": w1ID,
+		},
+	}, &container.HostConfig{AutoRemove: false}, nil, nil, "")
+	if err != nil {
+		t.Fatalf("create worker-1 container: %v", err)
+	}
+	w1CtrID := w1Resp.ID
+	defer func() {
+		rmCtx, rmCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer rmCancel()
+		_ = dockerCli.ContainerRemove(rmCtx, w1CtrID, container.RemoveOptions{Force: true})
+	}()
+	if err := dockerCli.ContainerStart(ctx, w1CtrID, container.StartOptions{}); err != nil {
+		t.Fatalf("start worker-1 container: %v", err)
+	}
+
+	// Create an orphan container owned by worker-2.
+	w2Resp, err := dockerCli.ContainerCreate(ctx, &container.Config{
+		Image: "alpine:3.20",
+		Cmd:   []string{"true"},
+		Labels: map[string]string{
+			"crucible.managed":   "true",
+			"crucible.worker_id": w2ID,
+		},
+	}, &container.HostConfig{AutoRemove: false}, nil, nil, "")
+	if err != nil {
+		t.Fatalf("create worker-2 container: %v", err)
+	}
+	w2CtrID := w2Resp.ID
+	defer func() {
+		rmCtx, rmCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer rmCancel()
+		_ = dockerCli.ContainerRemove(rmCtx, w2CtrID, container.RemoveOptions{Force: true})
+	}()
+
+	// CleanupOrphans for worker-2 MUST remove worker-2's container and NEVER touch worker-1's live container.
+	removedW2, err := rtW2.CleanupOrphans(ctx, w2ID)
+	if err != nil {
+		t.Fatalf("CleanupOrphans(w2ID): %v", err)
+	}
+	if removedW2 != 1 {
+		t.Fatalf("expected 1 container removed for worker-2, got %d", removedW2)
+	}
+
+	// Empty workerID on rtW2 defaults to rtW2's own workerID and still must not touch worker-1.
+	removedW2Default, err := rtW2.CleanupOrphans(ctx, "")
+	if err != nil {
+		t.Fatalf("CleanupOrphans(empty): %v", err)
+	}
+	if removedW2Default != 0 {
+		t.Fatalf("expected 0 containers removed on second worker-2 sweep, got %d", removedW2Default)
+	}
+
+	// Verify worker-1's container is still running!
+	inspectW1, err := dockerCli.ContainerInspect(ctx, w1CtrID)
+	if err != nil {
+		t.Fatalf("expected worker-1 container %s to remain alive, inspect failed: %v", w1CtrID, err)
+	}
+	if inspectW1.State == nil || !inspectW1.State.Running {
+		t.Fatalf("expected worker-1 container %s to still be running, got state=%+v", w1CtrID, inspectW1.State)
+	}
+
+	// Clean up worker-1 container via rtW1.CleanupOrphans.
+	removedW1, err := rtW1.CleanupOrphans(ctx, w1ID)
+	if err != nil {
+		t.Fatalf("CleanupOrphans(w1ID): %v", err)
+	}
+	if removedW1 != 1 {
+		t.Fatalf("expected 1 container removed for worker-1, got %d", removedW1)
+	}
+}

@@ -1,11 +1,11 @@
 # Crucible — Phase Log
 
 ## Live System Snapshot
-- **Current Phase:** Phase 3 Complete (HTTP/SSE Control Plane, Background Reaper, Embedded Web UI, Multi-Stage Docker Compose Stack)
-- **Go / DB / Runtime Stack:** Go 1.23+ (`go1.26.8`), PostgreSQL 16 (`postgres:16-alpine`, port `5433`), Docker Engine `29.1.3` (`github.com/docker/docker v28.5.2+incompatible`), `pgx/v5`, `golangci-lint v2.15.0`
-- **Implemented Packages:** `internal/config` (`WorkerConfig`, `APIConfig`), `internal/domain`, `internal/store`, `internal/sandbox`, `internal/worker`, `internal/api` (`Server`, `ReaperLoop`, REST + SSE log streaming), `web` (embedded zero-build UI), `cmd/api`, `cmd/worker`
+- **Current Phase:** Phase 4 Complete — Ship Ready (Hardened Cleanup, Reproducible Benchmarks, Playwright E2E, Staff README)
+- **Go / DB / Runtime Stack:** Go 1.23+ (`go1.26.8`), PostgreSQL 16 (`postgres:16-alpine`, port `5433`), Docker Engine `29.1.3` (`github.com/docker/docker v28.5.2+incompatible`), `pgx/v5`, `golangci-lint v2.15.0`, Node `v22.18.0` + Playwright `1.59.1`
+- **Implemented Packages:** `internal/config`, `internal/domain`, `internal/store`, `internal/sandbox` (worker-scoped `CleanupOrphans`), `internal/worker`, `internal/api`, `web` (embedded UI), `cmd/api`, `cmd/worker`, `benchmarks/{bench_scheduler,bench_sandbox,bench_chaos}`, `tests/e2e/smoke.js`
 - **Container Stack:** `crucible-api:latest` (`19MB`, non-root `crucible` user on `:8080`), `crucible-worker:latest` (`19.8MB`, 2 Docker-mode workers `worker-1`/`worker-2`), `postgres:16-alpine`
-- **Verification Status:** `golangci-lint run ./...` (0 issues); `go test -v -race -count=1 ./...` (6 domain tests, 3 sandbox tests, 18 integration tests incl. API/SSE/ReaperLoop PASS); `docker compose up -d --build --wait` + live Python eval diamond DAG & adversarial smoke suite PASS; 0 orphan `crucible.managed=true` containers
+- **Verification Status:** `golangci-lint run ./...` (0 issues); `go test -race -count=1 ./...` (6 domain + 3 sandbox + 19 integration tests PASS); `make bench` (847.60 tasks/s peak scheduler, 17.58 sandboxes/s `alpine:3.20` / 13.48 `python:3.12-alpine`, 1691.89 ms `SIGKILL` reap / 11.70s full recovery); `npm run test:e2e` PASS (0 page/console errors); 0 orphan `crucible.managed=true` containers
 
 ---
 
@@ -29,3 +29,9 @@
 - Built zero-build embedded UI (`web/embed.go`, `index.html`, `styles.css`, `app.js`) with live metrics/worker chips, 1-click presets, topological SVG DAG renderer, DLQ replay, and SSE log terminal, plus `examples/` JSON payloads.
 - Added multi-stage `Dockerfile` (`crucible-api:latest` `19MB`, `crucible-worker:latest` `19.8MB`), updated `docker-compose.yml` (`postgres`, `api`, `worker-1`, `worker-2`) and `Makefile`, and added `tests/integration/api_sse_test.go`.
 - Verified: `golangci-lint run ./...` -> 0 issues; `go test -v -race -count=1 ./...` -> all unit + 18 integration tests PASS; `docker compose up -d --build --wait` live smoke suite (`/healthz` 200, 2 workers, eval diamond `succeeded`, adversarial OOM 137 / fork contained / flood `output_truncated=true` / network blocked, 0 orphan `crucible.managed=true` containers).
+
+### Phase 4 — Hardening Audit, Benchmarks, Playwright E2E & README (2026-11-28)
+- Audited `internal/sandbox/docker.go`: enforced strict `(crucible.managed=true, crucible.worker_id)` filter on `CleanupOrphans` (defaulting empty ID to `r.workerID`) and detached 10s `context.Background()` timeouts on kill/remove; added `TestDockerCleanupOrphans_WorkerIsolationNoFratricide`.
+- Added `benchmarks/bench_scheduler`, `benchmarks/bench_sandbox`, and `benchmarks/bench_chaos`, plus `package.json`, `tests/e2e/smoke.js`, and `README.md` with Mermaid architecture/state diagrams and Staff-level tradeoff analysis.
+- Measured benchmarks (`i5-1235U`, 12 CPUs): Scheduler peak `847.60 tasks/s` (`c=16`, `24.69 ms` dispatch p50 at `c=32`, 0 dupes/deadlocks); Sandbox `17.58/s` `alpine:3.20` (`c=8`, `194.81 ms` p50 at `c=1`) & `13.48/s` `python:3.12-alpine` (`c=8`); Chaos `SIGKILL` reaped in `1691.89 ms`, `3/3` runs (`12/12` tasks) recovered in `11.70 s`, `0` leftovers.
+- Verified: `golangci-lint run ./...` -> 0 issues; `go test -race -count=1 ./...` -> PASS; `docker compose up -d --build --wait` + `npm run test:e2e` -> PASS (0 console/page errors, 0 leftover containers).

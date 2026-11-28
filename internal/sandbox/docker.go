@@ -24,6 +24,7 @@ const (
 	labelWorkerID   = "crucible.worker_id"
 	labelTaskID     = "crucible.task_id"
 	labelLeaseEpoch = "crucible.lease_epoch"
+	cleanupTimeout  = 10 * time.Second
 )
 
 // DockerRuntime executes tasks inside hardened sibling Docker containers over the host Docker socket.
@@ -149,7 +150,7 @@ func (r *DockerRuntime) Execute(ctx context.Context, task domain.Task, sink *Bou
 	containerID := createResp.ID
 
 	defer func() {
-		rmCtx, rmCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		rmCtx, rmCancel := context.WithTimeout(context.Background(), cleanupTimeout)
 		defer rmCancel()
 		_ = r.cli.ContainerRemove(rmCtx, containerID, container.RemoveOptions{
 			Force:         true,
@@ -231,12 +232,12 @@ func (r *DockerRuntime) Execute(ctx context.Context, task domain.Task, sink *Bou
 	}
 
 	if timedOut || canceled {
-		killCtx, killCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		killCtx, killCancel := context.WithTimeout(context.Background(), cleanupTimeout)
 		_ = r.cli.ContainerKill(killCtx, containerID, "SIGKILL")
 		killCancel()
 
 		// Wait briefly for container to stop after SIGKILL so inspect & stdcopy drain cleanly.
-		postWaitCtx, postWaitCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		postWaitCtx, postWaitCancel := context.WithTimeout(context.Background(), cleanupTimeout)
 		postStatusCh, postErrCh := r.cli.ContainerWait(postWaitCtx, containerID, container.WaitConditionNotRunning)
 		select {
 		case <-postStatusCh:
@@ -253,7 +254,7 @@ func (r *DockerRuntime) Execute(ctx context.Context, task domain.Task, sink *Bou
 		waitErr = fmt.Errorf("demux container logs: %w", copyErr)
 	}
 
-	inspectCtx, inspectCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	inspectCtx, inspectCancel := context.WithTimeout(context.Background(), cleanupTimeout)
 	defer inspectCancel()
 	inspectResp, inspectErr := r.cli.ContainerInspect(inspectCtx, containerID)
 
@@ -293,13 +294,21 @@ func (r *DockerRuntime) Execute(ctx context.Context, task domain.Task, sink *Bou
 	return res, nil
 }
 
-// CleanupOrphans force-removes any leftover containers labeled crucible.managed=true
-// (and matching workerID when non-empty).
+// CleanupOrphans force-removes leftover containers strictly matching BOTH
+// label=crucible.managed=true AND label=crucible.worker_id=<workerID>.
 func (r *DockerRuntime) CleanupOrphans(ctx context.Context, workerID string) (int, error) {
-	filterArgs := filters.NewArgs(filters.Arg("label", labelManaged+"=true"))
-	if workerID != "" {
-		filterArgs.Add("label", labelWorkerID+"="+workerID)
+	workerID = strings.TrimSpace(workerID)
+	if workerID == "" {
+		workerID = strings.TrimSpace(r.workerID)
 	}
+	if workerID == "" {
+		return 0, fmt.Errorf("workerID is required for CleanupOrphans")
+	}
+
+	filterArgs := filters.NewArgs(
+		filters.Arg("label", labelManaged+"=true"),
+		filters.Arg("label", labelWorkerID+"="+workerID),
+	)
 
 	containers, err := r.cli.ContainerList(ctx, container.ListOptions{
 		All:     true,
@@ -311,7 +320,7 @@ func (r *DockerRuntime) CleanupOrphans(ctx context.Context, workerID string) (in
 
 	removed := 0
 	for _, ctr := range containers {
-		rmCtx, rmCancel := context.WithTimeout(ctx, 5*time.Second)
+		rmCtx, rmCancel := context.WithTimeout(context.Background(), cleanupTimeout)
 		rmErr := r.cli.ContainerRemove(rmCtx, ctr.ID, container.RemoveOptions{
 			Force:         true,
 			RemoveVolumes: true,
