@@ -12,13 +12,21 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// ClaimNextTask atomically claims the next available ready task using FOR UPDATE SKIP LOCKED,
+// ClaimNextTask atomically claims the next available ready task matching allowedRuntimes using FOR UPDATE SKIP LOCKED,
 // increments lease_epoch and attempt, sets a millisecond lease TTL, and marks pending parent runs as running.
 // Returns domain.ErrNotFound when no ready task is currently available.
-func (s *Store) ClaimNextTask(ctx context.Context, workerID string, leaseTTL time.Duration) (*domain.Task, error) {
+func (s *Store) ClaimNextTask(ctx context.Context, workerID string, leaseTTL time.Duration, allowedRuntimes []domain.Runtime) (*domain.Task, error) {
 	if workerID == "" {
 		return nil, fmt.Errorf("%w: workerID is required", domain.ErrInvalidTransition)
 	}
+	if len(allowedRuntimes) == 0 {
+		return nil, fmt.Errorf("%w: allowedRuntimes must not be empty", domain.ErrInvalidTransition)
+	}
+	runtimes := make([]string, len(allowedRuntimes))
+	for i, rt := range allowedRuntimes {
+		runtimes[i] = string(rt)
+	}
+
 	ttlMs := leaseTTL.Milliseconds()
 	if ttlMs <= 0 {
 		ttlMs = 1
@@ -38,6 +46,7 @@ func (s *Store) ClaimNextTask(ctx context.Context, workerID string, leaseTTL tim
 			FROM tasks
 			WHERE state = 'ready'
 			  AND available_at <= NOW()
+			  AND runtime = ANY($3)
 			ORDER BY available_at ASC, created_at ASC, id ASC
 			LIMIT 1
 			FOR UPDATE SKIP LOCKED
@@ -52,13 +61,13 @@ func (s *Store) ClaimNextTask(ctx context.Context, workerID string, leaseTTL tim
 		    updated_at = NOW()
 		FROM next_task nt
 		WHERE t.id = nt.id
-		RETURNING t.id, t.run_id, t.task_key, t.name, t.image, t.command, t.env,
+		RETURNING t.id, t.run_id, t.task_key, t.name, t.runtime, t.image, t.command, t.env,
 		          t.cpu_millicores, t.memory_mb, t.pids_limit, t.timeout_seconds,
 		          t.network_disabled, t.state, t.attempt, t.max_attempts, t.lease_epoch,
 		          t.worker_id, t.lease_expires_at, t.available_at, t.exit_code,
 		          t.error_message, t.output_truncated, t.created_at, t.started_at,
 		          t.finished_at, t.updated_at
-	`, workerID, ttlMs))
+	`, workerID, ttlMs, runtimes))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.ErrNotFound
 	}
@@ -115,6 +124,7 @@ func (s *Store) RenewLease(ctx context.Context, taskID uuid.UUID, workerID strin
 
 // CompleteTaskSucceeded marks a running task succeeded under fencing validation,
 // atomically promotes eligible pending diamond-DAG children using ORDER BY id ASC FOR UPDATE,
+// emits pg_notify('crucible_tasks', ”) when children transition to ready,
 // and evaluates parent run completion under a FOR UPDATE lock on the runs row.
 func (s *Store) CompleteTaskSucceeded(ctx context.Context, taskID uuid.UUID, workerID string, leaseEpoch int64, exitCode int32) error {
 	tx, err := s.pool.Begin(ctx)
@@ -174,8 +184,9 @@ func (s *Store) CompleteTaskSucceeded(ctx context.Context, taskID uuid.UUID, wor
 	}
 	childRows.Close()
 
+	promoted := false
 	if len(childIDs) > 0 {
-		if _, err := tx.Exec(ctx, `
+		tag, err := tx.Exec(ctx, `
 			UPDATE tasks t
 			SET state = 'ready',
 			    available_at = NOW(),
@@ -189,13 +200,21 @@ func (s *Store) CompleteTaskSucceeded(ctx context.Context, taskID uuid.UUID, wor
 				  WHERE pe.child_task_id = t.id
 				    AND pt.state <> 'succeeded'
 			  )
-		`, childIDs); err != nil {
+		`, childIDs)
+		if err != nil {
 			return fmt.Errorf("promote ready children of task %s: %w", taskID, err)
 		}
+		promoted = tag.RowsAffected() > 0
 	}
 
 	if err := evaluateAndUpdateRunStatusTx(ctx, tx, runID); err != nil {
 		return err
+	}
+
+	if promoted {
+		if err := notifyTasksReadyTx(ctx, tx); err != nil {
+			return err
+		}
 	}
 
 	if err := tx.Commit(ctx); err != nil {
@@ -206,7 +225,7 @@ func (s *Store) CompleteTaskSucceeded(ctx context.Context, taskID uuid.UUID, wor
 
 // CompleteTaskFailed transitions a fenced running task either back to ready with exponential backoff
 // or to dead_letter with a recursive ORDER BY id ASC FOR UPDATE failed cascade to pending descendants,
-// followed by locked parent run evaluation.
+// emits pg_notify('crucible_tasks', ”) when retried, and evaluates parent run status under FOR UPDATE lock.
 func (s *Store) CompleteTaskFailed(ctx context.Context, taskID uuid.UUID, workerID string, leaseEpoch int64, exitCode *int32, errMsg string) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -234,7 +253,8 @@ func (s *Store) CompleteTaskFailed(ctx context.Context, taskID uuid.UUID, worker
 		return fmt.Errorf("lock failing task %s: %w", taskID, err)
 	}
 
-	if attempt < maxAttempts {
+	retried := attempt < maxAttempts
+	if retried {
 		backoffMs := s.backoffMillis(attempt)
 		if _, err := tx.Exec(ctx, `
 			UPDATE tasks
@@ -272,6 +292,12 @@ func (s *Store) CompleteTaskFailed(ctx context.Context, taskID uuid.UUID, worker
 
 	if err := evaluateAndUpdateRunStatusTx(ctx, tx, runID); err != nil {
 		return err
+	}
+
+	if retried {
+		if err := notifyTasksReadyTx(ctx, tx); err != nil {
+			return err
+		}
 	}
 
 	if err := tx.Commit(ctx); err != nil {

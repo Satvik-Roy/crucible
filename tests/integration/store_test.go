@@ -16,6 +16,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+var dockerOnlyRuntimes = []domain.Runtime{domain.RuntimeDocker}
+
 func setupTestStore(t *testing.T) (*store.Store, *pgxpool.Pool) {
 	t.Helper()
 
@@ -63,6 +65,7 @@ func makeTaskSpec(key string, maxAttempts int32, deps ...string) domain.TaskSpec
 	return domain.TaskSpec{
 		Key:            key,
 		Name:           "task-" + key,
+		Runtime:        domain.RuntimeDocker,
 		Image:          "alpine:3.20",
 		Command:        []string{"sh", "-c", "echo " + key},
 		Env:            map[string]string{"TASK_KEY": key},
@@ -177,7 +180,7 @@ func TestConcurrentClaimNextTask_ZeroDuplicates(t *testing.T) {
 			workerID := fmt.Sprintf("worker-%02d", workerNum)
 			<-start
 			for {
-				task, claimErr := s.ClaimNextTask(ctx, workerID, 5*time.Second)
+				task, claimErr := s.ClaimNextTask(ctx, workerID, 5*time.Second, dockerOnlyRuntimes)
 				if errors.Is(claimErr, domain.ErrNotFound) {
 					return
 				}
@@ -231,7 +234,7 @@ func TestConcurrentLeafCompletions_RunNeverSticksInRunning(t *testing.T) {
 
 		claimed := make([]*domain.Task, 0, leafCount)
 		for i := 0; i < leafCount; i++ {
-			task, err := s.ClaimNextTask(ctx, fmt.Sprintf("w-%d", i), 5*time.Second)
+			task, err := s.ClaimNextTask(ctx, fmt.Sprintf("w-%d", i), 5*time.Second, dockerOnlyRuntimes)
 			if err != nil {
 				t.Fatalf("iter %d ClaimNextTask %d failed: %v", iter, i, err)
 			}
@@ -292,7 +295,7 @@ func TestConcurrentDiamondDAG_NoDeadlocks(t *testing.T) {
 			t.Fatalf("iter %d CreateRun failed: %v", iter, err)
 		}
 
-		rootTask, err := s.ClaimNextTask(ctx, "worker-root", 5*time.Second)
+		rootTask, err := s.ClaimNextTask(ctx, "worker-root", 5*time.Second, dockerOnlyRuntimes)
 		if err != nil {
 			t.Fatalf("iter %d claim root failed: %v", iter, err)
 		}
@@ -305,7 +308,7 @@ func TestConcurrentDiamondDAG_NoDeadlocks(t *testing.T) {
 
 		branches := make([]*domain.Task, 0, 4)
 		for i := 0; i < 4; i++ {
-			bt, err := s.ClaimNextTask(ctx, fmt.Sprintf("worker-b-%d", i), 5*time.Second)
+			bt, err := s.ClaimNextTask(ctx, fmt.Sprintf("worker-b-%d", i), 5*time.Second, dockerOnlyRuntimes)
 			if err != nil {
 				t.Fatalf("iter %d claim branch %d failed: %v", iter, i, err)
 			}
@@ -332,14 +335,14 @@ func TestConcurrentDiamondDAG_NoDeadlocks(t *testing.T) {
 			}
 		}
 
-		joinTask, err := s.ClaimNextTask(ctx, "worker-join", 5*time.Second)
+		joinTask, err := s.ClaimNextTask(ctx, "worker-join", 5*time.Second, dockerOnlyRuntimes)
 		if err != nil {
 			t.Fatalf("iter %d claim join failed: %v", iter, err)
 		}
 		if joinTask.TaskKey != "join" {
 			t.Fatalf("iter %d expected join task, got %s", iter, joinTask.TaskKey)
 		}
-		if _, err := s.ClaimNextTask(ctx, "worker-extra", 5*time.Second); !errors.Is(err, domain.ErrNotFound) {
+		if _, err := s.ClaimNextTask(ctx, "worker-extra", 5*time.Second, dockerOnlyRuntimes); !errors.Is(err, domain.ErrNotFound) {
 			t.Fatalf("iter %d expected no more ready tasks, got %v", iter, err)
 		}
 
@@ -372,7 +375,7 @@ func TestLeaseExpiryReaperAndZombieWorkerFencing(t *testing.T) {
 	}
 
 	// Worker 1 claims with a 40ms TTL.
-	claimed1, err := s.ClaimNextTask(ctx, "worker-1", 40*time.Millisecond)
+	claimed1, err := s.ClaimNextTask(ctx, "worker-1", 40*time.Millisecond, dockerOnlyRuntimes)
 	if err != nil {
 		t.Fatalf("worker-1 ClaimNextTask failed: %v", err)
 	}
@@ -412,7 +415,7 @@ func TestLeaseExpiryReaperAndZombieWorkerFencing(t *testing.T) {
 	// Wait past the 10ms retry backoff so worker-2 can claim.
 	time.Sleep(25 * time.Millisecond)
 
-	claimed2, err := s.ClaimNextTask(ctx, "worker-2", 5*time.Second)
+	claimed2, err := s.ClaimNextTask(ctx, "worker-2", 5*time.Second, dockerOnlyRuntimes)
 	if err != nil {
 		t.Fatalf("worker-2 ClaimNextTask failed: %v", err)
 	}
@@ -461,9 +464,13 @@ func TestDeadLetterCascadeAndReplayRecovery(t *testing.T) {
 		t.Fatalf("CreateRun failed: %v", err)
 	}
 
-	t1, err := s.ClaimNextTask(ctx, "worker-1", 5*time.Second)
+	t1, err := s.ClaimNextTask(ctx, "worker-1", 5*time.Second, dockerOnlyRuntimes)
 	if err != nil {
 		t.Fatalf("ClaimNextTask step-1 failed: %v", err)
+	}
+
+	if err := s.MarkTaskOutputTruncated(ctx, t1.ID, "worker-1", t1.LeaseEpoch); err != nil {
+		t.Fatalf("MarkTaskOutputTruncated failed: %v", err)
 	}
 
 	exitCode := int32(42)
@@ -490,7 +497,7 @@ func TestDeadLetterCascadeAndReplayRecovery(t *testing.T) {
 		t.Fatalf("expected step-2 and step-3 failed, got %s and %s", byKey["step-2"].State, byKey["step-3"].State)
 	}
 
-	// Replay step-1 and verify all stale execution fields are cleanly reset.
+	// Replay step-1 and verify all stale execution fields (including output_truncated) are cleanly reset.
 	replayed, err := s.ReplayDeadLetterTask(ctx, t1.ID)
 	if err != nil {
 		t.Fatalf("ReplayDeadLetterTask failed: %v", err)
@@ -499,8 +506,8 @@ func TestDeadLetterCascadeAndReplayRecovery(t *testing.T) {
 		t.Fatalf("expected replayed state=ready, got %s", replayed.State)
 	}
 	if replayed.WorkerID != nil || replayed.LeaseExpiresAt != nil || replayed.ExitCode != nil ||
-		replayed.ErrorMessage != nil || replayed.FinishedAt != nil {
-		t.Fatalf("expected stale execution fields to be nil after replay, got %+v", replayed)
+		replayed.ErrorMessage != nil || replayed.FinishedAt != nil || replayed.OutputTruncated {
+		t.Fatalf("expected stale execution fields reset after replay, got %+v", replayed)
 	}
 	if replayed.LeaseEpoch != t1.LeaseEpoch+1 {
 		t.Fatalf("expected lease_epoch=%d after replay, got %d", t1.LeaseEpoch+1, replayed.LeaseEpoch)
@@ -531,7 +538,7 @@ func TestDeadLetterCascadeAndReplayRecovery(t *testing.T) {
 
 	// Execute the recovered DAG through to completion.
 	for _, expectedKey := range []string{"step-1", "step-2", "step-3"} {
-		tk, err := s.ClaimNextTask(ctx, "worker-recovery", 5*time.Second)
+		tk, err := s.ClaimNextTask(ctx, "worker-recovery", 5*time.Second, dockerOnlyRuntimes)
 		if err != nil {
 			t.Fatalf("claim %s failed: %v", expectedKey, err)
 		}

@@ -40,8 +40,19 @@ func ValidateCreateRunRequest(req CreateRunRequest) (ValidatedDAG, error) {
 		}
 		taskKeys[key] = struct{}{}
 
-		if strings.TrimSpace(t.Image) == "" {
+		rt := t.Runtime
+		if rt == "" {
+			rt = RuntimeDocker
+		}
+		if rt != RuntimeDocker && rt != RuntimeLocal {
+			return ValidatedDAG{}, fmt.Errorf("%w: task %q invalid runtime %q", ErrInvalidDAG, key, t.Runtime)
+		}
+
+		if rt == RuntimeDocker && strings.TrimSpace(t.Image) == "" {
 			return ValidatedDAG{}, fmt.Errorf("%w: task %q image is required", ErrInvalidDAG, key)
+		}
+		if rt == RuntimeLocal && len(t.Command) == 0 {
+			return ValidatedDAG{}, fmt.Errorf("%w: task %q command is required for local runtime", ErrInvalidDAG, key)
 		}
 		if err := validateTaskBounds(t); err != nil {
 			return ValidatedDAG{}, err

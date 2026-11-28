@@ -11,9 +11,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// ReplayDeadLetterTask atomically resets a dead_letter task to ready, clears stale execution fields,
-// increments lease_epoch, bumps max_attempts when attempt >= max_attempts, resets downstream failed
-// descendants to pending, and sets the parent run back to running under a FOR UPDATE lock.
+// ReplayDeadLetterTask atomically resets a dead_letter task to ready, clears stale execution fields
+// (including output_truncated = FALSE), increments lease_epoch, bumps max_attempts when attempt >= max_attempts,
+// resets downstream failed descendants to pending, sets the parent run back to running with finished_at = NULL
+// under a FOR UPDATE lock, and emits pg_notify('crucible_tasks', ”).
 func (s *Store) ReplayDeadLetterTask(ctx context.Context, taskID uuid.UUID) (*domain.Task, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -57,12 +58,13 @@ func (s *Store) ReplayDeadLetterTask(ctx context.Context, taskID uuid.UUID) (*do
 		    exit_code = NULL,
 		    error_message = NULL,
 		    finished_at = NULL,
+		    output_truncated = FALSE,
 		    available_at = NOW(),
 		    max_attempts = $2,
 		    lease_epoch = lease_epoch + 1,
 		    updated_at = NOW()
 		WHERE id = $1
-		RETURNING id, run_id, task_key, name, image, command, env,
+		RETURNING id, run_id, task_key, name, runtime, image, command, env,
 		          cpu_millicores, memory_mb, pids_limit, timeout_seconds,
 		          network_disabled, state, attempt, max_attempts, lease_epoch,
 		          worker_id, lease_expires_at, available_at, exit_code,
@@ -118,6 +120,7 @@ func (s *Store) ReplayDeadLetterTask(ctx context.Context, taskID uuid.UUID) (*do
 			    exit_code = NULL,
 			    error_message = NULL,
 			    finished_at = NULL,
+			    output_truncated = FALSE,
 			    updated_at = NOW()
 			WHERE id = ANY($1)
 		`, descendantIDs); err != nil {
@@ -138,6 +141,10 @@ func (s *Store) ReplayDeadLetterTask(ctx context.Context, taskID uuid.UUID) (*do
 		WHERE id = $1
 	`, runID); err != nil {
 		return nil, fmt.Errorf("set parent run %s running: %w", runID, err)
+	}
+
+	if err := notifyTasksReadyTx(ctx, tx); err != nil {
+		return nil, err
 	}
 
 	if err := tx.Commit(ctx); err != nil {

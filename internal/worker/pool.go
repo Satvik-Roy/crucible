@@ -1,0 +1,426 @@
+// Package worker implements the Crucible worker fleet pool, LISTEN/NOTIFY dispatcher,
+// fenced per-task lease heartbeating, and graceful shutdown draining.
+package worker
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"crucible/internal/config"
+	"crucible/internal/domain"
+	"crucible/internal/sandbox"
+	"crucible/internal/store"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// Pool manages a concurrent fleet of sandbox task execution slots backed by Postgres LISTEN/NOTIFY.
+type Pool struct {
+	cfg             config.WorkerConfig
+	store           *store.Store
+	runtimes        map[domain.Runtime]sandbox.Runtime
+	allowedRuntimes []domain.Runtime
+	logger          *slog.Logger
+	hostname        string
+}
+
+// NewPool constructs a validated worker Pool for the configured runtimes.
+func NewPool(
+	cfg config.WorkerConfig,
+	st *store.Store,
+	runtimes map[domain.Runtime]sandbox.Runtime,
+	logger *slog.Logger,
+) (*Pool, error) {
+	if err := cfg.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid worker config: %w", err)
+	}
+	if st == nil {
+		return nil, fmt.Errorf("store is required")
+	}
+	allowed := cfg.AllowedRuntimes()
+	for _, rt := range allowed {
+		if _, ok := runtimes[rt]; !ok {
+			return nil, fmt.Errorf("runtime %q enabled by config but not provided", rt)
+		}
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+	hostname, _ := os.Hostname()
+	if hostname == "" {
+		hostname = "unknown"
+	}
+
+	return &Pool{
+		cfg:             cfg,
+		store:           st,
+		runtimes:        runtimes,
+		allowedRuntimes: allowed,
+		logger:          logger,
+		hostname:        hostname,
+	}, nil
+}
+
+// Run registers the worker, starts the LISTEN/NOTIFY loop, registry heartbeat, and worker slots,
+// and blocks until ctx is canceled and all active tasks drain or reach ShutdownGrace.
+func (p *Pool) Run(ctx context.Context) error {
+	if err := p.upsertHeartbeat(ctx, domain.WorkerStatusActive); err != nil {
+		return fmt.Errorf("register worker %s: %w", p.cfg.WorkerID, err)
+	}
+
+	wakeCh := make(chan struct{}, p.cfg.WorkerConcurrency)
+	triggerWake := func() {
+		for i := 0; i < p.cfg.WorkerConcurrency; i++ {
+			select {
+			case wakeCh <- struct{}{}:
+			default:
+				return
+			}
+		}
+	}
+
+	drainCtx, drainCancel := context.WithCancel(context.Background())
+	defer drainCancel()
+
+	var slotsWG sync.WaitGroup
+	var auxWG sync.WaitGroup
+
+	allSlotsDone := make(chan struct{})
+	auxWG.Add(1)
+	go func() {
+		defer auxWG.Done()
+		select {
+		case <-allSlotsDone:
+			return
+		case <-ctx.Done():
+		}
+
+		timer := time.NewTimer(p.cfg.ShutdownGrace)
+		defer timer.Stop()
+		select {
+		case <-allSlotsDone:
+		case <-timer.C:
+			p.logger.Warn("shutdown grace elapsed; canceling active tasks", "worker_id", p.cfg.WorkerID)
+			drainCancel()
+		}
+	}()
+
+	auxWG.Add(1)
+	go func() {
+		defer auxWG.Done()
+		p.listenLoop(ctx, triggerWake)
+	}()
+
+	auxWG.Add(1)
+	go func() {
+		defer auxWG.Done()
+		p.registryHeartbeatLoop(ctx)
+	}()
+
+	for slot := 0; slot < p.cfg.WorkerConcurrency; slot++ {
+		slotsWG.Add(1)
+		go func(slotID int) {
+			defer slotsWG.Done()
+			p.workerLoop(ctx, drainCtx, slotID, wakeCh)
+		}(slot)
+	}
+
+	slotsWG.Wait()
+	close(allSlotsDone)
+	drainCancel()
+	auxWG.Wait()
+
+	cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cleanupCancel()
+	p.cleanupAllOrphans(cleanupCtx)
+
+	if err := p.upsertHeartbeat(cleanupCtx, domain.WorkerStatusOffline); err != nil {
+		p.logger.Warn("failed to mark worker offline on shutdown", "worker_id", p.cfg.WorkerID, "error", err)
+	}
+	return nil
+}
+
+func (p *Pool) workerLoop(ctx, drainCtx context.Context, slotID int, wakeCh <-chan struct{}) {
+	pollTicker := time.NewTicker(p.cfg.PollInterval)
+	defer pollTicker.Stop()
+
+	errAttempt := 0
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+
+		task, err := p.store.ClaimNextTask(ctx, p.cfg.WorkerID, p.cfg.LeaseTTL, p.allowedRuntimes)
+		if err == nil {
+			errAttempt = 0
+			p.executeTask(drainCtx, slotID, task)
+			continue
+		}
+
+		if errors.Is(err, domain.ErrNotFound) {
+			errAttempt = 0
+			select {
+			case <-ctx.Done():
+				return
+			case <-wakeCh:
+			case <-pollTicker.C:
+			}
+			continue
+		}
+
+		if ctx.Err() != nil {
+			return
+		}
+
+		errAttempt++
+		backoff := backoffWithJitter(errAttempt, 100*time.Millisecond, p.cfg.PollInterval)
+		p.logger.Warn("claim next task failed", "slot", slotID, "error", err, "backoff", backoff)
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+}
+
+func (p *Pool) executeTask(drainCtx context.Context, slotID int, task *domain.Task) {
+	rt, ok := p.runtimes[task.Runtime]
+	if !ok {
+		termCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		exitCode := int32(1)
+		_ = p.store.CompleteTaskFailed(termCtx, task.ID, p.cfg.WorkerID, task.LeaseEpoch, &exitCode,
+			fmt.Sprintf("unsupported runtime %q", task.Runtime))
+		return
+	}
+
+	execCtx, execCancel := context.WithCancel(drainCtx)
+	defer execCancel()
+
+	var leaseLost atomic.Bool
+
+	sink := sandbox.NewBoundedLogSink(
+		p.cfg.MaxLogBytesPerAttempt,
+		p.cfg.LogFlushInterval,
+		p.cfg.LogFlushBatchBytes,
+		func(flushCtx context.Context, stream, chunk string) error {
+			_, err := p.store.AppendLogChunk(flushCtx, task.ID, task.Attempt, stream, chunk)
+			return err
+		},
+	)
+
+	hbCtx, hbCancel := context.WithCancel(context.Background())
+	var hbWG sync.WaitGroup
+	hbWG.Add(1)
+	go func() {
+		defer hbWG.Done()
+		p.taskHeartbeatLoop(hbCtx, task, &leaseLost, execCancel)
+	}()
+
+	res, execErr := rt.Execute(execCtx, *task, sink)
+
+	hbCancel()
+	hbWG.Wait()
+
+	flushCtx, flushCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if closeErr := sink.Close(flushCtx); closeErr != nil {
+		p.logger.Warn("log sink close error", "task_id", task.ID, "slot", slotID, "error", closeErr)
+	}
+	flushCancel()
+
+	if leaseLost.Load() {
+		p.logger.Warn("lease lost during execution; skipping terminal state write",
+			"task_id", task.ID, "lease_epoch", task.LeaseEpoch)
+		return
+	}
+
+	termCtx, termCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer termCancel()
+
+	if res.OutputTruncated || sink.Truncated() {
+		if err := p.store.MarkTaskOutputTruncated(termCtx, task.ID, p.cfg.WorkerID, task.LeaseEpoch); err != nil {
+			if errors.Is(err, domain.ErrLeaseLost) {
+				return
+			}
+			p.logger.Warn("mark task output truncated failed", "task_id", task.ID, "error", err)
+		}
+	}
+
+	if execErr == nil && !res.TimedOut && !res.OOMKilled && !res.Canceled && res.ExitCode == 0 {
+		if err := p.store.CompleteTaskSucceeded(termCtx, task.ID, p.cfg.WorkerID, task.LeaseEpoch, res.ExitCode); err != nil {
+			if !errors.Is(err, domain.ErrLeaseLost) {
+				p.logger.Error("complete task succeeded failed", "task_id", task.ID, "error", err)
+			}
+		}
+		return
+	}
+
+	errMsg := res.ErrorMessage
+	if errMsg == "" && execErr != nil {
+		errMsg = execErr.Error()
+	}
+	if errMsg == "" {
+		errMsg = fmt.Sprintf("task exited with status %d", res.ExitCode)
+	}
+	exitCode := res.ExitCode
+	if err := p.store.CompleteTaskFailed(termCtx, task.ID, p.cfg.WorkerID, task.LeaseEpoch, &exitCode, errMsg); err != nil {
+		if !errors.Is(err, domain.ErrLeaseLost) {
+			p.logger.Error("complete task failed error", "task_id", task.ID, "error", err)
+		}
+	}
+}
+
+func (p *Pool) taskHeartbeatLoop(ctx context.Context, task *domain.Task, leaseLost *atomic.Bool, execCancel context.CancelFunc) {
+	ticker := time.NewTicker(p.cfg.HeartbeatInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			reqCtx, reqCancel := context.WithTimeout(ctx, 3*time.Second)
+			_, err := p.store.RenewLease(reqCtx, task.ID, p.cfg.WorkerID, task.LeaseEpoch, p.cfg.LeaseTTL)
+			reqCancel()
+			if errors.Is(err, domain.ErrLeaseLost) {
+				leaseLost.Store(true)
+				execCancel()
+				return
+			}
+			if err != nil && ctx.Err() == nil {
+				p.logger.Warn("renew lease failed", "task_id", task.ID, "lease_epoch", task.LeaseEpoch, "error", err)
+			}
+		}
+	}
+}
+
+func (p *Pool) listenLoop(ctx context.Context, triggerWake func()) {
+	attempt := 0
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+
+		err := p.runListenConnection(ctx, triggerWake, &attempt)
+		if ctx.Err() != nil {
+			return
+		}
+
+		attempt++
+		backoff := backoffWithJitter(attempt, 100*time.Millisecond, 5*time.Second)
+		p.logger.Warn("LISTEN connection interrupted; reconnecting", "error", err, "backoff", backoff)
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+}
+
+func (p *Pool) runListenConnection(ctx context.Context, triggerWake func(), attempt *int) error {
+	connCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	conn, err := pgx.Connect(connCtx, p.cfg.DatabaseURL)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("connect listener: %w", err)
+	}
+	defer func() {
+		closeCtx, closeCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = conn.Close(closeCtx)
+		closeCancel()
+	}()
+
+	listenCtx, listenCancel := context.WithTimeout(ctx, 5*time.Second)
+	_, err = conn.Exec(listenCtx, `LISTEN crucible_tasks`)
+	listenCancel()
+	if err != nil {
+		return fmt.Errorf("execute LISTEN crucible_tasks: %w", err)
+	}
+
+	*attempt = 0
+	triggerWake()
+
+	for {
+		if _, err := conn.WaitForNotification(ctx); err != nil {
+			return err
+		}
+		triggerWake()
+	}
+}
+
+func (p *Pool) registryHeartbeatLoop(ctx context.Context) {
+	ticker := time.NewTicker(p.cfg.HeartbeatInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			hbCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			err := p.upsertHeartbeat(hbCtx, domain.WorkerStatusActive)
+			cancel()
+			if err != nil && ctx.Err() == nil {
+				p.logger.Warn("worker registry heartbeat failed", "worker_id", p.cfg.WorkerID, "error", err)
+			}
+		}
+	}
+}
+
+func (p *Pool) upsertHeartbeat(ctx context.Context, status string) error {
+	return p.store.UpsertWorkerHeartbeat(ctx, domain.Worker{
+		ID:          p.cfg.WorkerID,
+		Hostname:    p.hostname,
+		Runtime:     p.cfg.WorkerRuntimeMode,
+		Status:      status,
+		Concurrency: int32(p.cfg.WorkerConcurrency), // #nosec G115 -- bounded worker concurrency
+	})
+}
+
+func (p *Pool) cleanupAllOrphans(ctx context.Context) {
+	for _, rt := range p.runtimes {
+		removed, err := rt.CleanupOrphans(ctx, p.cfg.WorkerID)
+		if err != nil {
+			p.logger.Warn("cleanup orphans error", "runtime", rt.Name(), "error", err)
+		} else if removed > 0 {
+			p.logger.Info("cleaned up orphan containers", "runtime", rt.Name(), "removed", removed)
+		}
+	}
+}
+
+func backoffWithJitter(attempt int, base, maxDelay time.Duration) time.Duration {
+	if attempt < 1 {
+		attempt = 1
+	}
+	shift := attempt - 1
+	if shift > 20 {
+		shift = 20
+	}
+	delay := base * time.Duration(1<<shift)
+	if delay <= 0 || delay > maxDelay {
+		delay = maxDelay
+	}
+	// Add +/- 25% uniform jitter using crypto/rand.
+	halfRange := int64(delay / 4)
+	if halfRange <= 0 {
+		return delay
+	}
+	var buf [8]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return delay
+	}
+	n := int64(binary.LittleEndian.Uint64(buf[:]) % uint64(2*halfRange+1)) // #nosec G115 -- modulo positive range
+	return delay - time.Duration(halfRange) + time.Duration(n)
+}

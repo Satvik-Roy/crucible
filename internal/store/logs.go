@@ -29,6 +29,27 @@ func (s *Store) AppendLogChunk(ctx context.Context, taskID uuid.UUID, attempt in
 	return logID, nil
 }
 
+// MarkTaskOutputTruncated marks output_truncated = TRUE for a running task under fencing validation.
+// Returns domain.ErrLeaseLost if the task is no longer running under (workerID, leaseEpoch).
+func (s *Store) MarkTaskOutputTruncated(ctx context.Context, taskID uuid.UUID, workerID string, leaseEpoch int64) error {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE tasks
+		SET output_truncated = TRUE,
+		    updated_at = NOW()
+		WHERE id = $1
+		  AND state = 'running'
+		  AND worker_id = $2
+		  AND lease_epoch = $3
+	`, taskID, workerID, leaseEpoch)
+	if err != nil {
+		return fmt.Errorf("mark task %s output truncated: %w", taskID, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrLeaseLost
+	}
+	return nil
+}
+
 // ListTaskLogs returns task log chunks strictly after afterID ordered ascending by id.
 func (s *Store) ListTaskLogs(ctx context.Context, taskID uuid.UUID, afterID int64, limit int) ([]domain.TaskLog, error) {
 	if limit <= 0 {

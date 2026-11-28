@@ -8,6 +8,18 @@ import (
 	"github.com/google/uuid"
 )
 
+// Runtime identifies the sandbox runtime used to execute a task.
+type Runtime string
+
+// Supported task execution runtimes and worker runtime modes.
+const (
+	RuntimeDocker     Runtime = "docker"
+	RuntimeLocal      Runtime = "local"
+	RuntimeModeDocker string  = "docker"
+	RuntimeModeLocal  string  = "local"
+	RuntimeModeBoth   string  = "both"
+)
+
 // Run status constants.
 const (
 	RunStatusPending   = "pending"
@@ -70,6 +82,7 @@ type Task struct {
 	RunID           uuid.UUID         `json:"run_id"`
 	TaskKey         string            `json:"task_key"`
 	Name            string            `json:"name"`
+	Runtime         Runtime           `json:"runtime"`
 	Image           string            `json:"image"`
 	Command         []string          `json:"command"`
 	Env             map[string]string `json:"env,omitempty"`
@@ -134,6 +147,7 @@ type CreateRunRequest struct {
 type TaskSpec struct {
 	Key             string            `json:"key"`
 	Name            string            `json:"name"`
+	Runtime         Runtime           `json:"runtime,omitempty"`
 	Image           string            `json:"image"`
 	Command         []string          `json:"command"`
 	Env             map[string]string `json:"env,omitempty"`

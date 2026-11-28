@@ -17,7 +17,7 @@ type expiredTask struct {
 
 // ReapExpiredLeases finds up to batchSize running tasks whose leases have expired using FOR UPDATE SKIP LOCKED,
 // increments lease_epoch on every reaped task, transitions retryable tasks to ready with exponential backoff
-// or exhausted tasks to dead_letter with downstream failed cascade, and updates parent run status under FOR UPDATE lock.
+// (emitting pg_notify) or exhausted tasks to dead_letter with downstream failed cascade, and updates parent run status under FOR UPDATE lock.
 func (s *Store) ReapExpiredLeases(ctx context.Context, batchSize int) (int, error) {
 	if batchSize <= 0 {
 		batchSize = 100
@@ -66,6 +66,7 @@ func (s *Store) ReapExpiredLeases(ctx context.Context, batchSize int) (int, erro
 
 	deadLetterIDs := make([]uuid.UUID, 0)
 	runSet := make(map[uuid.UUID]struct{})
+	retriedCount := 0
 
 	for _, et := range expired {
 		runSet[et.runID] = struct{}{}
@@ -84,6 +85,7 @@ func (s *Store) ReapExpiredLeases(ctx context.Context, batchSize int) (int, erro
 			`, et.id, backoffMs); err != nil {
 				return 0, fmt.Errorf("reap retryable task %s: %w", et.id, err)
 			}
+			retriedCount++
 		} else {
 			if _, err := tx.Exec(ctx, `
 				UPDATE tasks
@@ -118,6 +120,12 @@ func (s *Store) ReapExpiredLeases(ctx context.Context, batchSize int) (int, erro
 
 	for _, runID := range runIDs {
 		if err := evaluateAndUpdateRunStatusTx(ctx, tx, runID); err != nil {
+			return 0, err
+		}
+	}
+
+	if retriedCount > 0 {
+		if err := notifyTasksReadyTx(ctx, tx); err != nil {
 			return 0, err
 		}
 	}

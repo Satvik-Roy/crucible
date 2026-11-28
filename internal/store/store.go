@@ -21,6 +21,7 @@ import (
 const (
 	defaultBaseRetryBackoff = 50 * time.Millisecond
 	defaultMaxRetryBackoff  = 5 * time.Second
+	tasksNotifyChannel      = "crucible_tasks"
 )
 
 // Store wraps a PostgreSQL connection pool and provides transactional Crucible state-machine operations.
@@ -145,6 +146,11 @@ func (s *Store) CreateRun(ctx context.Context, req domain.CreateRunRequest) (*do
 			name = spec.Key
 		}
 
+		rt := spec.Runtime
+		if rt == "" {
+			rt = domain.RuntimeDocker
+		}
+
 		cmd := spec.Command
 		if cmd == nil {
 			cmd = []string{}
@@ -166,12 +172,12 @@ func (s *Store) CreateRun(ctx context.Context, req domain.CreateRunRequest) (*do
 
 		_, err = tx.Exec(ctx, `
 			INSERT INTO tasks (
-				id, run_id, task_key, name, image, command, env,
+				id, run_id, task_key, name, runtime, image, command, env,
 				cpu_millicores, memory_mb, pids_limit, timeout_seconds,
 				network_disabled, state, max_attempts
 			)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-		`, taskID, runID, spec.Key, name, spec.Image, cmd, envJSON,
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+		`, taskID, runID, spec.Key, name, string(rt), spec.Image, cmd, envJSON,
 			spec.CPUMillicores, spec.MemoryMB, spec.PIDsLimit, spec.TimeoutSeconds,
 			networkDisabled, state, spec.MaxAttempts)
 		if err != nil {
@@ -192,6 +198,10 @@ func (s *Store) CreateRun(ctx context.Context, req domain.CreateRunRequest) (*do
 
 	run, err := getRunWithQueries(ctx, tx, runID)
 	if err != nil {
+		return nil, err
+	}
+
+	if err := notifyTasksReadyTx(ctx, tx); err != nil {
 		return nil, err
 	}
 
@@ -290,7 +300,7 @@ func getRunWithQueries(ctx context.Context, q queryable, runID uuid.UUID) (*doma
 	}
 
 	taskRows, err := q.Query(ctx, `
-		SELECT id, run_id, task_key, name, image, command, env,
+		SELECT id, run_id, task_key, name, runtime, image, command, env,
 		       cpu_millicores, memory_mb, pids_limit, timeout_seconds,
 		       network_disabled, state, attempt, max_attempts, lease_epoch,
 		       worker_id, lease_expires_at, available_at, exit_code,
@@ -347,9 +357,10 @@ func getRunWithQueries(ctx context.Context, q queryable, runID uuid.UUID) (*doma
 
 func scanTask(row pgx.Row) (domain.Task, error) {
 	var t domain.Task
+	var rt string
 	var envBytes []byte
 	err := row.Scan(
-		&t.ID, &t.RunID, &t.TaskKey, &t.Name, &t.Image, &t.Command, &envBytes,
+		&t.ID, &t.RunID, &t.TaskKey, &t.Name, &rt, &t.Image, &t.Command, &envBytes,
 		&t.CPUMillicores, &t.MemoryMB, &t.PIDsLimit, &t.TimeoutSeconds,
 		&t.NetworkDisabled, &t.State, &t.Attempt, &t.MaxAttempts, &t.LeaseEpoch,
 		&t.WorkerID, &t.LeaseExpiresAt, &t.AvailableAt, &t.ExitCode,
@@ -359,6 +370,7 @@ func scanTask(row pgx.Row) (domain.Task, error) {
 	if err != nil {
 		return domain.Task{}, err
 	}
+	t.Runtime = domain.Runtime(rt)
 	if len(envBytes) > 0 {
 		if err := json.Unmarshal(envBytes, &t.Env); err != nil {
 			return domain.Task{}, fmt.Errorf("unmarshal task env: %w", err)
@@ -371,6 +383,13 @@ func scanTask(row pgx.Row) (domain.Task, error) {
 		t.Env = map[string]string{}
 	}
 	return t, nil
+}
+
+func notifyTasksReadyTx(ctx context.Context, tx pgx.Tx) error {
+	if _, err := tx.Exec(ctx, `SELECT pg_notify($1, '')`, tasksNotifyChannel); err != nil {
+		return fmt.Errorf("pg_notify %s: %w", tasksNotifyChannel, err)
+	}
+	return nil
 }
 
 func (s *Store) backoffMillis(attempt int32) int64 {
