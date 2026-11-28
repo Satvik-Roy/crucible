@@ -1,0 +1,8 @@
+bin/
+*.exe
+*.out
+coverage.out
+.env
+skills/
+node_modules/
+.DS_Store

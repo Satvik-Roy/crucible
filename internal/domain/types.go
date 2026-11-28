@@ -1,0 +1,160 @@
+// Package domain defines core Crucible types, state constants, sentinel errors, and DAG validation.
+package domain
+
+import (
+	"errors"
+	"time"
+
+	"github.com/google/uuid"
+)
+
+// Run status constants.
+const (
+	RunStatusPending   = "pending"
+	RunStatusRunning   = "running"
+	RunStatusSucceeded = "succeeded"
+	RunStatusFailed    = "failed"
+	RunStatusCancelled = "cancelled"
+)
+
+// Task state constants.
+const (
+	TaskStatusPending    = "pending"
+	TaskStatusReady      = "ready"
+	TaskStatusRunning    = "running"
+	TaskStatusSucceeded  = "succeeded"
+	TaskStatusFailed     = "failed"
+	TaskStatusDeadLetter = "dead_letter"
+)
+
+// Worker status constants.
+const (
+	WorkerStatusActive   = "active"
+	WorkerStatusDraining = "draining"
+	WorkerStatusOffline  = "offline"
+)
+
+// Task log stream constants.
+const (
+	LogStreamStdout = "stdout"
+	LogStreamStderr = "stderr"
+	LogStreamSystem = "system"
+)
+
+// Sentinel errors returned by domain and store operations.
+var (
+	ErrNotFound          = errors.New("not found")
+	ErrLeaseLost         = errors.New("lease lost")
+	ErrInvalidDAG        = errors.New("invalid DAG")
+	ErrInvalidTransition = errors.New("invalid state transition")
+	ErrConflict          = errors.New("conflict")
+)
+
+// Run represents a DAG execution run.
+type Run struct {
+	ID             uuid.UUID  `json:"id"`
+	Name           string     `json:"name"`
+	IdempotencyKey *string    `json:"idempotency_key,omitempty"`
+	Status         string     `json:"status"`
+	CreatedAt      time.Time  `json:"created_at"`
+	StartedAt      *time.Time `json:"started_at,omitempty"`
+	FinishedAt     *time.Time `json:"finished_at,omitempty"`
+	UpdatedAt      time.Time  `json:"updated_at"`
+	Tasks          []Task     `json:"tasks,omitempty"`
+	Edges          []TaskEdge `json:"edges,omitempty"`
+}
+
+// Task represents an individual unit of work within a Run DAG.
+type Task struct {
+	ID              uuid.UUID         `json:"id"`
+	RunID           uuid.UUID         `json:"run_id"`
+	TaskKey         string            `json:"task_key"`
+	Name            string            `json:"name"`
+	Image           string            `json:"image"`
+	Command         []string          `json:"command"`
+	Env             map[string]string `json:"env,omitempty"`
+	CPUMillicores   int32             `json:"cpu_millicores"`
+	MemoryMB        int32             `json:"memory_mb"`
+	PIDsLimit       int32             `json:"pids_limit"`
+	TimeoutSeconds  int32             `json:"timeout_seconds"`
+	NetworkDisabled bool              `json:"network_disabled"`
+	State           string            `json:"state"`
+	Attempt         int32             `json:"attempt"`
+	MaxAttempts     int32             `json:"max_attempts"`
+	LeaseEpoch      int64             `json:"lease_epoch"`
+	WorkerID        *string           `json:"worker_id,omitempty"`
+	LeaseExpiresAt  *time.Time        `json:"lease_expires_at,omitempty"`
+	AvailableAt     time.Time         `json:"available_at"`
+	ExitCode        *int32            `json:"exit_code,omitempty"`
+	ErrorMessage    *string           `json:"error_message,omitempty"`
+	OutputTruncated bool              `json:"output_truncated"`
+	CreatedAt       time.Time         `json:"created_at"`
+	StartedAt       *time.Time        `json:"started_at,omitempty"`
+	FinishedAt      *time.Time        `json:"finished_at,omitempty"`
+	UpdatedAt       time.Time         `json:"updated_at"`
+}
+
+// TaskEdge represents a directed dependency from ParentTaskID to ChildTaskID.
+type TaskEdge struct {
+	RunID        uuid.UUID `json:"run_id"`
+	ParentTaskID uuid.UUID `json:"parent_task_id"`
+	ChildTaskID  uuid.UUID `json:"child_task_id"`
+}
+
+// TaskLog represents a single persisted output chunk for a task attempt.
+type TaskLog struct {
+	ID        int64     `json:"id"`
+	TaskID    uuid.UUID `json:"task_id"`
+	Attempt   int32     `json:"attempt"`
+	Stream    string    `json:"stream"`
+	Chunk     string    `json:"chunk"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// Worker represents a registered execution worker node.
+type Worker struct {
+	ID              string    `json:"id"`
+	Hostname        string    `json:"hostname"`
+	Runtime         string    `json:"runtime"`
+	Status          string    `json:"status"`
+	Concurrency     int32     `json:"concurrency"`
+	LastHeartbeatAt time.Time `json:"last_heartbeat_at"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+}
+
+// CreateRunRequest describes a new run and its task DAG specification.
+type CreateRunRequest struct {
+	Name           string     `json:"name"`
+	IdempotencyKey string     `json:"idempotency_key,omitempty"`
+	Tasks          []TaskSpec `json:"tasks"`
+}
+
+// TaskSpec describes a single task node in a CreateRunRequest.
+type TaskSpec struct {
+	Key             string            `json:"key"`
+	Name            string            `json:"name"`
+	Image           string            `json:"image"`
+	Command         []string          `json:"command"`
+	Env             map[string]string `json:"env,omitempty"`
+	DependsOn       []string          `json:"depends_on,omitempty"`
+	CPUMillicores   int32             `json:"cpu_millicores"`
+	MemoryMB        int32             `json:"memory_mb"`
+	PIDsLimit       int32             `json:"pids_limit"`
+	TimeoutSeconds  int32             `json:"timeout_seconds"`
+	MaxAttempts     int32             `json:"max_attempts"`
+	NetworkDisabled *bool             `json:"network_disabled,omitempty"`
+}
+
+// ValidatedEdge is a directed edge between normalized task keys.
+type ValidatedEdge struct {
+	ParentKey string
+	ChildKey  string
+}
+
+// ValidatedDAG holds the verified topological structure and root tasks of a CreateRunRequest.
+type ValidatedDAG struct {
+	RootKeys         map[string]bool
+	TopologicalOrder []string
+	Edges            []ValidatedEdge
+}
