@@ -2,27 +2,54 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"crucible/internal/domain"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
-// AppendLogChunk inserts a bounded output chunk for a task attempt and returns its generated monotonic log ID.
-func (s *Store) AppendLogChunk(ctx context.Context, taskID uuid.UUID, attempt int32, stream, chunk string) (int64, error) {
+// AppendLogChunk inserts a bounded output chunk for a task attempt under lease-epoch fencing
+// and returns its generated monotonic log ID. Returns domain.ErrLeaseLost if the task is no
+// longer running under (workerID, leaseEpoch).
+func (s *Store) AppendLogChunk(
+	ctx context.Context,
+	taskID uuid.UUID,
+	workerID string,
+	leaseEpoch int64,
+	attempt int32,
+	stream, chunk string,
+) (int64, error) {
 	switch stream {
 	case domain.LogStreamStdout, domain.LogStreamStderr, domain.LogStreamSystem:
 	default:
 		return 0, fmt.Errorf("%w: invalid log stream %q", domain.ErrInvalidTransition, stream)
 	}
+	if workerID == "" || leaseEpoch <= 0 {
+		return 0, domain.ErrLeaseLost
+	}
 
 	var logID int64
 	err := s.pool.QueryRow(ctx, `
+		WITH valid_lease AS (
+			SELECT id
+			FROM tasks
+			WHERE id = $1
+			  AND state = 'running'
+			  AND worker_id = $2
+			  AND lease_epoch = $3
+			FOR SHARE
+		)
 		INSERT INTO task_logs (task_id, attempt, stream, chunk)
-		VALUES ($1, $2, $3, $4)
+		SELECT vl.id, $4, $5, $6
+		FROM valid_lease vl
 		RETURNING id
-	`, taskID, attempt, stream, chunk).Scan(&logID)
+	`, taskID, workerID, leaseEpoch, attempt, stream, chunk).Scan(&logID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, domain.ErrLeaseLost
+	}
 	if err != nil {
 		return 0, fmt.Errorf("append log chunk for task %s: %w", taskID, err)
 	}

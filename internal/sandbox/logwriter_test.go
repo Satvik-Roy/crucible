@@ -2,8 +2,10 @@ package sandbox
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -170,5 +172,44 @@ func TestBoundedLogSink_ConcurrentStdoutStderrFlood(t *testing.T) {
 	}
 	if systemCount != 1 {
 		t.Fatalf("expected exactly 1 truncation notice under concurrent writes, got %d", systemCount)
+	}
+}
+
+func TestBoundedLogSink_OnLeaseLostCallbackFiresOnce(t *testing.T) {
+	var calls atomic.Int32
+	lostCh := make(chan struct{}, 1)
+
+	sink := NewBoundedLogSink(
+		4096,
+		15*time.Millisecond,
+		16,
+		func(_ context.Context, _, _ string) error {
+			return domain.ErrLeaseLost
+		},
+		WithOnLeaseLost(func() {
+			calls.Add(1)
+			select {
+			case lostCh <- struct{}{}:
+			default:
+			}
+		}),
+	)
+
+	_, _ = sink.StdoutWriter().Write([]byte("trigger batch flush immediately\n"))
+	select {
+	case <-lostCh:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected onLeaseLost callback to fire promptly on ErrLeaseLost")
+	}
+
+	_, _ = sink.StderrWriter().Write([]byte("second write after lease loss\n"))
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	err := sink.Close(ctx)
+	if !errors.Is(err, domain.ErrLeaseLost) {
+		t.Fatalf("expected Close to return ErrLeaseLost, got %v", err)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("expected onLeaseLost to fire exactly once, got %d", got)
 	}
 }

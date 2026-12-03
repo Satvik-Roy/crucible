@@ -16,8 +16,9 @@ type expiredTask struct {
 }
 
 // ReapExpiredLeases finds up to batchSize running tasks whose leases have expired using FOR UPDATE SKIP LOCKED,
-// increments lease_epoch on every reaped task, transitions retryable tasks to ready with exponential backoff
-// (emitting pg_notify) or exhausted tasks to dead_letter with downstream failed cascade, and updates parent run status under FOR UPDATE lock.
+// increments lease_epoch on every reaped task, locks affected parent runs in deterministic order BEFORE cascading descendants,
+// transitions retryable tasks to ready with exponential backoff (emitting pg_notify) or exhausted tasks to dead_letter,
+// and updates parent run status.
 func (s *Store) ReapExpiredLeases(ctx context.Context, batchSize int) (int, error) {
 	if batchSize <= 0 {
 		batchSize = 100
@@ -104,12 +105,6 @@ func (s *Store) ReapExpiredLeases(ctx context.Context, batchSize int) (int, erro
 		}
 	}
 
-	if len(deadLetterIDs) > 0 {
-		if err := cascadeFailedDescendantsTx(ctx, tx, deadLetterIDs, "upstream task lease expired and dead-lettered"); err != nil {
-			return 0, err
-		}
-	}
-
 	runIDs := make([]uuid.UUID, 0, len(runSet))
 	for runID := range runSet {
 		runIDs = append(runIDs, runID)
@@ -117,6 +112,25 @@ func (s *Store) ReapExpiredLeases(ctx context.Context, batchSize int) (int, erro
 	sort.Slice(runIDs, func(i, j int) bool {
 		return runIDs[i].String() < runIDs[j].String()
 	})
+
+	// Lock affected parent run rows in deterministic order BEFORE cascading to pending descendants.
+	runLockRows, err := tx.Query(ctx, `
+		SELECT id
+		FROM runs
+		WHERE id = ANY($1)
+		ORDER BY id ASC
+		FOR UPDATE
+	`, runIDs)
+	if err != nil {
+		return 0, fmt.Errorf("lock affected runs for reap: %w", err)
+	}
+	runLockRows.Close()
+
+	if len(deadLetterIDs) > 0 {
+		if err := cascadeFailedDescendantsTx(ctx, tx, deadLetterIDs, "upstream task lease expired and dead-lettered"); err != nil {
+			return 0, err
+		}
+	}
 
 	for _, runID := range runIDs {
 		if err := evaluateAndUpdateRunStatusTx(ctx, tx, runID); err != nil {

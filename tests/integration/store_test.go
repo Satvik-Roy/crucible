@@ -249,7 +249,7 @@ func TestConcurrentLeafCompletions_RunNeverSticksInRunning(t *testing.T) {
 			go func(idx int, tk *domain.Task) {
 				defer wg.Done()
 				<-start
-				errs[idx] = s.CompleteTaskSucceeded(ctx, tk.ID, *tk.WorkerID, tk.LeaseEpoch, 0)
+				errs[idx] = s.CompleteTaskSucceeded(ctx, tk.ID, *tk.WorkerID, tk.LeaseEpoch, 0, nil)
 			}(i, claimed[i])
 		}
 		close(start)
@@ -302,7 +302,7 @@ func TestConcurrentDiamondDAG_NoDeadlocks(t *testing.T) {
 		if rootTask.TaskKey != "root" {
 			t.Fatalf("iter %d expected root task, got %s", iter, rootTask.TaskKey)
 		}
-		if err := s.CompleteTaskSucceeded(ctx, rootTask.ID, "worker-root", rootTask.LeaseEpoch, 0); err != nil {
+		if err := s.CompleteTaskSucceeded(ctx, rootTask.ID, "worker-root", rootTask.LeaseEpoch, 0, nil); err != nil {
 			t.Fatalf("iter %d complete root failed: %v", iter, err)
 		}
 
@@ -323,7 +323,7 @@ func TestConcurrentDiamondDAG_NoDeadlocks(t *testing.T) {
 			go func(idx int, task *domain.Task) {
 				defer wg.Done()
 				<-start
-				errs[idx] = s.CompleteTaskSucceeded(ctx, task.ID, *task.WorkerID, task.LeaseEpoch, 0)
+				errs[idx] = s.CompleteTaskSucceeded(ctx, task.ID, *task.WorkerID, task.LeaseEpoch, 0, nil)
 			}(i, bt)
 		}
 		close(start)
@@ -346,7 +346,7 @@ func TestConcurrentDiamondDAG_NoDeadlocks(t *testing.T) {
 			t.Fatalf("iter %d expected no more ready tasks, got %v", iter, err)
 		}
 
-		if err := s.CompleteTaskSucceeded(ctx, joinTask.ID, "worker-join", joinTask.LeaseEpoch, 0); err != nil {
+		if err := s.CompleteTaskSucceeded(ctx, joinTask.ID, "worker-join", joinTask.LeaseEpoch, 0, nil); err != nil {
 			t.Fatalf("iter %d complete join failed: %v", iter, err)
 		}
 
@@ -408,7 +408,7 @@ func TestLeaseExpiryReaperAndZombieWorkerFencing(t *testing.T) {
 	if _, err := s.RenewLease(ctx, claimed1.ID, "worker-1", claimed1.LeaseEpoch, time.Second); !errors.Is(err, domain.ErrLeaseLost) {
 		t.Fatalf("expected ErrLeaseLost on zombie RenewLease before reclaim, got %v", err)
 	}
-	if err := s.CompleteTaskSucceeded(ctx, claimed1.ID, "worker-1", claimed1.LeaseEpoch, 0); !errors.Is(err, domain.ErrLeaseLost) {
+	if err := s.CompleteTaskSucceeded(ctx, claimed1.ID, "worker-1", claimed1.LeaseEpoch, 0, nil); !errors.Is(err, domain.ErrLeaseLost) {
 		t.Fatalf("expected ErrLeaseLost on zombie CompleteTaskSucceeded before reclaim, got %v", err)
 	}
 
@@ -427,7 +427,7 @@ func TestLeaseExpiryReaperAndZombieWorkerFencing(t *testing.T) {
 	if _, err := s.RenewLease(ctx, claimed1.ID, "worker-1", claimed1.LeaseEpoch, time.Second); !errors.Is(err, domain.ErrLeaseLost) {
 		t.Fatalf("expected ErrLeaseLost on zombie RenewLease after reclaim, got %v", err)
 	}
-	if err := s.CompleteTaskSucceeded(ctx, claimed1.ID, "worker-1", claimed1.LeaseEpoch, 0); !errors.Is(err, domain.ErrLeaseLost) {
+	if err := s.CompleteTaskSucceeded(ctx, claimed1.ID, "worker-1", claimed1.LeaseEpoch, 0, nil); !errors.Is(err, domain.ErrLeaseLost) {
 		t.Fatalf("expected ErrLeaseLost on zombie CompleteTaskSucceeded after reclaim, got %v", err)
 	}
 
@@ -435,7 +435,7 @@ func TestLeaseExpiryReaperAndZombieWorkerFencing(t *testing.T) {
 	if _, err := s.RenewLease(ctx, claimed2.ID, "worker-2", claimed2.LeaseEpoch, 5*time.Second); err != nil {
 		t.Fatalf("worker-2 RenewLease failed: %v", err)
 	}
-	if err := s.CompleteTaskSucceeded(ctx, claimed2.ID, "worker-2", claimed2.LeaseEpoch, 0); err != nil {
+	if err := s.CompleteTaskSucceeded(ctx, claimed2.ID, "worker-2", claimed2.LeaseEpoch, 0, nil); err != nil {
 		t.Fatalf("worker-2 CompleteTaskSucceeded failed: %v", err)
 	}
 
@@ -545,7 +545,7 @@ func TestDeadLetterCascadeAndReplayRecovery(t *testing.T) {
 		if tk.TaskKey != expectedKey {
 			t.Fatalf("expected %s, got %s", expectedKey, tk.TaskKey)
 		}
-		if err := s.CompleteTaskSucceeded(ctx, tk.ID, "worker-recovery", tk.LeaseEpoch, 0); err != nil {
+		if err := s.CompleteTaskSucceeded(ctx, tk.ID, "worker-recovery", tk.LeaseEpoch, 0, nil); err != nil {
 			t.Fatalf("complete %s failed: %v", expectedKey, err)
 		}
 	}
@@ -570,7 +570,13 @@ func TestCursorLogPagination(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateRun failed: %v", err)
 	}
-	taskID := run.Tasks[0].ID
+	claimed, err := s.ClaimNextTask(ctx, "worker-logger", 10*time.Second, dockerOnlyRuntimes)
+	if err != nil {
+		t.Fatalf("ClaimNextTask failed: %v", err)
+	}
+	if claimed.ID != run.Tasks[0].ID {
+		t.Fatalf("claimed unexpected task %s vs %s", claimed.ID, run.Tasks[0].ID)
+	}
 
 	expected := []struct {
 		stream string
@@ -586,7 +592,7 @@ func TestCursorLogPagination(t *testing.T) {
 	}
 
 	for _, item := range expected {
-		if _, err := s.AppendLogChunk(ctx, taskID, 1, item.stream, item.chunk); err != nil {
+		if _, err := s.AppendLogChunk(ctx, claimed.ID, "worker-logger", claimed.LeaseEpoch, claimed.Attempt, item.stream, item.chunk); err != nil {
 			t.Fatalf("AppendLogChunk failed: %v", err)
 		}
 	}
@@ -594,7 +600,7 @@ func TestCursorLogPagination(t *testing.T) {
 	var collected []domain.TaskLog
 	var afterID int64
 	for {
-		page, err := s.ListTaskLogs(ctx, taskID, afterID, 3)
+		page, err := s.ListTaskLogs(ctx, claimed.ID, afterID, 3)
 		if err != nil {
 			t.Fatalf("ListTaskLogs(afterID=%d) failed: %v", afterID, err)
 		}

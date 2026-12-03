@@ -28,7 +28,7 @@ async function main() {
     }, { timeout: 20000 });
     console.log("   Verified worker-1 & worker-2 active in fleet bar");
 
-    // 2. 1-click Python Eval Diamond DAG -> SVG DAG 4/4 succeeded + live SSE stdout.
+    // 2. 1-click Python Eval Diamond DAG -> SVG DAG 4/4 succeeded + artifact hashes + live SSE stdout + Artifact Provenance inspector.
     await page.locator('[data-preset="eval"]').click();
     await page.locator("#submit-run-btn").click();
     await page.waitForSelector("#submit-feedback.ok", { timeout: 10000 });
@@ -38,16 +38,31 @@ async function main() {
     await page.waitForFunction(() => {
       const badge = document.getElementById("selected-run-badge")?.textContent || "";
       const cards = document.querySelectorAll(".dag-node-card.state-succeeded").length;
-      return badge.includes("succeeded") && cards === 4;
+      const artBadges = document.querySelectorAll(".dag-node-card .badge-artifact").length;
+      return badge.includes("succeeded") && cards === 4 && artBadges === 4;
     }, { timeout: 45000 });
-    console.log("   Verified SVG DAG updated live to 4/4 succeeded");
+    console.log("   Verified SVG DAG updated live to 4/4 succeeded with 4 SHA-256 artifact badges");
 
-    await page.locator(".dag-node-card", { hasText: "aggregate_score" }).click();
+    await page.locator(".dag-node-card", { hasText: "aggregate_verdict" }).click();
     await page.waitForFunction(() => {
       const logs = document.getElementById("log-terminal")?.textContent || "";
-      return logs.includes("FINAL_SCORE=1.00 STATUS=PASS");
+      return logs.includes("FINAL_VERDICT winner=model_beta");
     }, { timeout: 15000 });
-    console.log("   Verified live SSE stdout for aggregate_score");
+    console.log("   Verified live SSE stdout for aggregate_verdict (winner=model_beta)");
+
+    await page.waitForFunction(() => {
+      const hashBadge = document.getElementById("artifact-hash-badge")?.textContent || "";
+      const provText = document.getElementById("artifact-provenance")?.textContent || "";
+      const payloadText = document.getElementById("artifact-payload")?.textContent || "";
+      return (
+        hashBadge.startsWith("sha256:") &&
+        provText.includes("eval_model_alpha") &&
+        provText.includes("eval_model_beta") &&
+        provText.includes("sha256:") &&
+        payloadText.includes('"winner": "model_beta"')
+      );
+    }, { timeout: 15000 });
+    console.log("   Verified Artifact Provenance inspector (sha256 badge, both parent provenance hashes, winner=model_beta payload)");
 
     // 3. 1-click Adversarial Sandbox Suite -> OOM 137 / fork contained / TRUNCATED / network blocked.
     await page.locator('[data-preset="adversarial"]').click();

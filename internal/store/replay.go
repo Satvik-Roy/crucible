@@ -13,8 +13,8 @@ import (
 
 // ReplayDeadLetterTask atomically resets a dead_letter task to ready, clears stale execution fields
 // (including output_truncated = FALSE), increments lease_epoch, bumps max_attempts when attempt >= max_attempts,
-// resets downstream failed descendants to pending, sets the parent run back to running with finished_at = NULL
-// under a FOR UPDATE lock, and emits pg_notify('crucible_tasks', ”).
+// locks the parent run row FOR UPDATE before resetting downstream failed descendants to pending,
+// sets the parent run back to running with finished_at = NULL, and emits pg_notify('crucible_tasks', ”).
 func (s *Store) ReplayDeadLetterTask(ctx context.Context, taskID uuid.UUID) (*domain.Task, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -43,6 +43,12 @@ func (s *Store) ReplayDeadLetterTask(ctx context.Context, taskID uuid.UUID) (*do
 	if state != domain.TaskStatusDeadLetter {
 		return nil, fmt.Errorf("%w: task %s is in state %q, expected %q",
 			domain.ErrInvalidTransition, taskID, state, domain.TaskStatusDeadLetter)
+	}
+
+	// Acquire parent run lock BEFORE locking failed descendants so global lock order holds.
+	var lockedRunID uuid.UUID
+	if err := tx.QueryRow(ctx, `SELECT id FROM runs WHERE id = $1 FOR UPDATE`, runID).Scan(&lockedRunID); err != nil {
+		return nil, fmt.Errorf("lock parent run %s for replay: %w", runID, err)
 	}
 
 	newMaxAttempts := maxAttempts
@@ -126,11 +132,6 @@ func (s *Store) ReplayDeadLetterTask(ctx context.Context, taskID uuid.UUID) (*do
 		`, descendantIDs); err != nil {
 			return nil, fmt.Errorf("reset failed descendants to pending: %w", err)
 		}
-	}
-
-	var lockedRunID uuid.UUID
-	if err := tx.QueryRow(ctx, `SELECT id FROM runs WHERE id = $1 FOR UPDATE`, runID).Scan(&lockedRunID); err != nil {
-		return nil, fmt.Errorf("lock parent run %s for replay: %w", runID, err)
 	}
 
 	if _, err := tx.Exec(ctx, `

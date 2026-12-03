@@ -158,3 +158,24 @@ func (s *Server) handleReplayTask(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, task)
 }
+
+func (s *Server) handleGetTaskArtifact(w http.ResponseWriter, r *http.Request) {
+	taskID, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_id", "invalid task UUID")
+		return
+	}
+
+	detail, err := s.store.GetTaskArtifactDetail(r.Context(), taskID)
+	if err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "artifact not found")
+			return
+		}
+		s.logger.Error("get task artifact failed", "task_id", taskID, "error", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "failed to fetch task artifact")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, detail)
+}

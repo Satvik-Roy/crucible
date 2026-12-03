@@ -238,7 +238,7 @@ func (s *Store) getExistingIdempotentRun(ctx context.Context, idemKey, reqHash s
 	return s.GetRun(ctx, existingID)
 }
 
-// GetRun returns a Run with its tasks, task summary, and DAG edges, or domain.ErrNotFound if absent.
+// GetRun returns a Run with its tasks, task summary, DAG edges, and committed artifacts, or domain.ErrNotFound if absent.
 func (s *Store) GetRun(ctx context.Context, runID uuid.UUID) (*domain.Run, error) {
 	return getRunWithQueries(ctx, s.pool, runID)
 }
@@ -481,6 +481,12 @@ func getRunWithQueries(ctx context.Context, q queryable, runID uuid.UUID) (*doma
 		return nil, fmt.Errorf("iterate edges for run %s: %w", runID, err)
 	}
 	r.Edges = edges
+
+	artifacts, err := getRunArtifactsWithQueries(ctx, q, runID)
+	if err != nil {
+		return nil, err
+	}
+	r.Artifacts = artifacts
 
 	return &r, nil
 }

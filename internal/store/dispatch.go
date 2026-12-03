@@ -123,10 +123,25 @@ func (s *Store) RenewLease(ctx context.Context, taskID uuid.UUID, workerID strin
 }
 
 // CompleteTaskSucceeded marks a running task succeeded under fencing validation,
-// atomically promotes eligible pending diamond-DAG children using ORDER BY id ASC FOR UPDATE,
+// locks the parent run FOR UPDATE before inserting task_artifacts or promoting children (preventing FK FOR KEY SHARE upgrade deadlocks),
+// atomically persists an optional content-addressed output artifact in the same transaction,
+// promotes eligible pending diamond-DAG children using ORDER BY id ASC FOR UPDATE,
 // emits pg_notify('crucible_tasks', ”) when children transition to ready,
-// and evaluates parent run completion under a FOR UPDATE lock on the runs row.
-func (s *Store) CompleteTaskSucceeded(ctx context.Context, taskID uuid.UUID, workerID string, leaseEpoch int64, exitCode int32) error {
+// and evaluates parent run completion.
+func (s *Store) CompleteTaskSucceeded(
+	ctx context.Context,
+	taskID uuid.UUID,
+	workerID string,
+	leaseEpoch int64,
+	exitCode int32,
+	artifact *domain.ArtifactSubmission,
+) error {
+	if artifact != nil {
+		if artifact.SizeBytes < 1 || artifact.SizeBytes > domain.MaxArtifactBytes || len(artifact.SHA256Hex) != 64 {
+			return fmt.Errorf("%w: artifact metadata out of bounds", domain.ErrInvalidArtifact)
+		}
+	}
+
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin complete task succeeded tx: %w", err)
@@ -136,6 +151,8 @@ func (s *Store) CompleteTaskSucceeded(ctx context.Context, taskID uuid.UUID, wor
 	}()
 
 	var runID uuid.UUID
+	var taskKey string
+	var attempt int32
 	err = tx.QueryRow(ctx, `
 		UPDATE tasks
 		SET state = 'succeeded',
@@ -147,13 +164,39 @@ func (s *Store) CompleteTaskSucceeded(ctx context.Context, taskID uuid.UUID, wor
 		  AND state = 'running'
 		  AND worker_id = $2
 		  AND lease_epoch = $3
-		RETURNING run_id
-	`, taskID, workerID, leaseEpoch, exitCode).Scan(&runID)
+		RETURNING run_id, task_key, attempt
+	`, taskID, workerID, leaseEpoch, exitCode).Scan(&runID, &taskKey, &attempt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.ErrLeaseLost
 	}
 	if err != nil {
 		return fmt.Errorf("complete task %s succeeded: %w", taskID, err)
+	}
+
+	// Lock the parent run row BEFORE inserting task_artifacts (which acquires FK FOR KEY SHARE on runs)
+	// and BEFORE locking downstream children so concurrent sibling completions never hit lock-upgrade deadlocks.
+	var lockedRunID uuid.UUID
+	if err := tx.QueryRow(ctx, `SELECT id FROM runs WHERE id = $1 FOR UPDATE`, runID).Scan(&lockedRunID); err != nil {
+		return fmt.Errorf("lock run %s for update: %w", runID, err)
+	}
+
+	if artifact != nil {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO task_artifacts (
+				task_id, run_id, task_key, attempt, lease_epoch,
+				sha256_hex, size_bytes, payload
+			)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)
+			ON CONFLICT (task_id) DO UPDATE
+			SET attempt = EXCLUDED.attempt,
+			    lease_epoch = EXCLUDED.lease_epoch,
+			    sha256_hex = EXCLUDED.sha256_hex,
+			    size_bytes = EXCLUDED.size_bytes,
+			    payload = EXCLUDED.payload,
+			    created_at = NOW()
+		`, taskID, runID, taskKey, attempt, leaseEpoch, artifact.SHA256Hex, artifact.SizeBytes, string(artifact.Payload)); err != nil {
+			return fmt.Errorf("persist artifact for task %s: %w", taskID, err)
+		}
 	}
 
 	childRows, err := tx.Query(ctx, `
@@ -251,6 +294,13 @@ func (s *Store) CompleteTaskFailed(ctx context.Context, taskID uuid.UUID, worker
 	}
 	if err != nil {
 		return fmt.Errorf("lock failing task %s: %w", taskID, err)
+	}
+
+	// Acquire parent run lock BEFORE cascading to pending descendants so the lock hierarchy
+	// (target task -> parent run -> children/descendants) matches CompleteTaskSucceeded.
+	var lockedRunID uuid.UUID
+	if err := tx.QueryRow(ctx, `SELECT id FROM runs WHERE id = $1 FOR UPDATE`, runID).Scan(&lockedRunID); err != nil {
+		return fmt.Errorf("lock run %s for update: %w", runID, err)
 	}
 
 	retried := attempt < maxAttempts

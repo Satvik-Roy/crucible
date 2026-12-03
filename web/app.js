@@ -3,71 +3,75 @@ const PRESETS = {
     name: "python-eval-diamond-dag",
     tasks: [
       {
-        key: "generate_cases",
-        name: "Generate Eval Cases",
+        key: "generate_benchmark_suite",
+        name: "Generate Eval Benchmark Suite",
         runtime: "docker",
         image: "python:3.12-alpine",
         command: [
           "python3",
           "-c",
-          "import json; cases=[{'id':i,'x':i,'expected':i*i} for i in range(1,6)]; print('CASE_DATA=' + json.dumps(cases))"
+          "import json\nsuite = {\n  'task': 'merge_intervals',\n  'test_cases': [\n    {'input': [[1, 3], [2, 6], [8, 10]], 'expected': [[1, 6], [8, 10]]},\n    {'input': [[5, 7], [1, 6]], 'expected': [[1, 7]]},\n    {'input': [[1, 10], [2, 5]], 'expected': [[1, 10]]},\n    {'input': [], 'expected': []}\n  ],\n  'candidates': {\n    'model_alpha': 'def solve(ivs):\\n  if not ivs: return []\\n  out=[ivs[0][:]]\\n  for s,e in ivs[1:]:\\n    if s<=out[-1][1]: out[-1][1]=e\\n    else: out.append([s,e])\\n  return out',\n    'model_beta': 'def solve(ivs):\\n  out=[]\\n  for s,e in sorted(ivs):\\n    if not out or s>out[-1][1]: out.append([s,e])\\n    else: out[-1][1]=max(out[-1][1],e)\\n  return out'\n  }\n}\nprint(f\"[gen] prepared {len(suite['test_cases'])} eval cases for 2 candidate models\")\nprint('__CRUCIBLE_ARTIFACT__=' + json.dumps(suite))"
         ],
         cpu_millicores: 250,
         memory_mb: 64,
         pids_limit: 32,
         timeout_seconds: 15,
-        max_attempts: 2
+        max_attempts: 2,
+        network_disabled: true
       },
       {
-        key: "eval_correctness",
-        name: "Eval Correctness",
+        key: "eval_model_alpha",
+        name: "Evaluate Candidate Model Alpha",
         runtime: "docker",
         image: "python:3.12-alpine",
-        depends_on: ["generate_cases"],
+        depends_on: ["generate_benchmark_suite"],
         command: [
           "python3",
           "-c",
-          "print('correctness_passed=5/5 score=1.00')"
+          "import json, os\ninp = json.loads(os.environ['CRUCIBLE_INPUTS_JSON'])['generate_benchmark_suite']\nns = {}\nexec(inp['candidates']['model_alpha'], ns)\nfn = ns['solve']\npassed = 0\nfailures = []\nfor i, tc in enumerate(inp['test_cases']):\n  got = fn([list(x) for x in tc['input']])\n  if got == tc['expected']:\n    passed += 1\n  else:\n    failures.append({'case': i, 'got': got, 'expected': tc['expected']})\ntotal = len(inp['test_cases'])\nscore = passed / total\nprint(f\"[eval] model=model_alpha passed={passed}/{total} pass_rate={score:.2f}\")\nprint('__CRUCIBLE_ARTIFACT__=' + json.dumps({'model': 'model_alpha', 'passed': passed, 'total': total, 'pass_rate': score, 'failures': failures}))"
         ],
         cpu_millicores: 250,
         memory_mb: 64,
         pids_limit: 32,
         timeout_seconds: 15,
-        max_attempts: 2
+        max_attempts: 2,
+        network_disabled: true
       },
       {
-        key: "eval_edge_cases",
-        name: "Eval Edge Cases",
+        key: "eval_model_beta",
+        name: "Evaluate Candidate Model Beta",
         runtime: "docker",
         image: "python:3.12-alpine",
-        depends_on: ["generate_cases"],
+        depends_on: ["generate_benchmark_suite"],
         command: [
           "python3",
           "-c",
-          "print('edge_cases_passed=4/4 score=1.00')"
+          "import json, os\ninp = json.loads(os.environ['CRUCIBLE_INPUTS_JSON'])['generate_benchmark_suite']\nns = {}\nexec(inp['candidates']['model_beta'], ns)\nfn = ns['solve']\npassed = 0\nfailures = []\nfor i, tc in enumerate(inp['test_cases']):\n  got = fn([list(x) for x in tc['input']])\n  if got == tc['expected']:\n    passed += 1\n  else:\n    failures.append({'case': i, 'got': got, 'expected': tc['expected']})\ntotal = len(inp['test_cases'])\nscore = passed / total\nprint(f\"[eval] model=model_beta passed={passed}/{total} pass_rate={score:.2f}\")\nprint('__CRUCIBLE_ARTIFACT__=' + json.dumps({'model': 'model_beta', 'passed': passed, 'total': total, 'pass_rate': score, 'failures': failures}))"
         ],
         cpu_millicores: 250,
         memory_mb: 64,
         pids_limit: 32,
         timeout_seconds: 15,
-        max_attempts: 2
+        max_attempts: 2,
+        network_disabled: true
       },
       {
-        key: "aggregate_score",
-        name: "Aggregate Eval Score",
+        key: "aggregate_verdict",
+        name: "Aggregate Eval Verdict",
         runtime: "docker",
         image: "python:3.12-alpine",
-        depends_on: ["eval_correctness", "eval_edge_cases"],
+        depends_on: ["eval_model_alpha", "eval_model_beta"],
         command: [
           "python3",
           "-c",
-          "print('FINAL_SCORE=1.00 STATUS=PASS')"
+          "import json, os\ninputs = json.loads(os.environ['CRUCIBLE_INPUTS_JSON'])\nprov = json.loads(os.environ['CRUCIBLE_INPUT_PROVENANCE_JSON'])\na = inputs['eval_model_alpha']\nb = inputs['eval_model_beta']\nwinner = max([a, b], key=lambda r: (r['pass_rate'], r['model']))['model']\nhashes = {p['parent_task_key']: p['sha256_hex'] for p in prov}\nprint(f\"FINAL_VERDICT winner={winner} alpha={a['pass_rate']:.2f} beta={b['pass_rate']:.2f}\")\nprint('__CRUCIBLE_ARTIFACT__=' + json.dumps({'winner': winner, 'scores': {'model_alpha': a['pass_rate'], 'model_beta': b['pass_rate']}, 'parent_hashes': hashes}))"
         ],
         cpu_millicores: 250,
         memory_mb: 64,
         pids_limit: 32,
         timeout_seconds: 15,
-        max_attempts: 2
+        max_attempts: 2,
+        network_disabled: true
       }
     ]
   },
@@ -176,6 +180,7 @@ const PRESETS = {
 let selectedRunId = null;
 let selectedTaskId = null;
 let activeEventSource = null;
+let latestSelectedRun = null;
 
 const dagTextarea = document.getElementById("dag-json");
 const idemInput = document.getElementById("idempotency-key");
@@ -185,6 +190,10 @@ const statusFilterEl = document.getElementById("status-filter");
 const dagSvgEl = document.getElementById("dag-svg");
 const logTerminalEl = document.getElementById("log-terminal");
 const sseStatusEl = document.getElementById("sse-status");
+const artifactMetaEl = document.getElementById("artifact-meta");
+const artifactHashBadgeEl = document.getElementById("artifact-hash-badge");
+const artifactProvenanceEl = document.getElementById("artifact-provenance");
+const artifactPayloadEl = document.getElementById("artifact-payload");
 
 function setPreset(key) {
   dagTextarea.value = JSON.stringify(PRESETS[key], null, 2);
@@ -201,6 +210,15 @@ function escapeHtml(str) {
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
+}
+
+function clearArtifactPanel() {
+  artifactMetaEl.textContent = "Click any DAG node to inspect its SHA-256 artifact and consumed parent hashes";
+  artifactHashBadgeEl.textContent = "none";
+  artifactHashBadgeEl.className = "badge badge-idle";
+  artifactProvenanceEl.innerHTML = '<div class="muted small">No task selected.</div>';
+  artifactPayloadEl.textContent = "";
+  artifactPayloadEl.classList.add("hidden");
 }
 
 async function apiFetch(url, opts = {}) {
@@ -246,6 +264,7 @@ async function submitRun() {
     selectedRunId = data.id;
     selectedTaskId = null;
     closeLogStream();
+    clearArtifactPanel();
     await Promise.all([refreshRuns(), refreshSelectedRun()]);
   } catch (e) {
     showFeedback(false, e.message);
@@ -331,6 +350,7 @@ async function refreshRuns() {
         selectedRunId = card.dataset.runId;
         selectedTaskId = null;
         closeLogStream();
+        clearArtifactPanel();
         refreshRuns();
         refreshSelectedRun();
       });
@@ -344,15 +364,76 @@ async function refreshSelectedRun() {
   if (!selectedRunId) return;
   try {
     const { data: run } = await apiFetch(`/v1/runs/${selectedRunId}`);
+    latestSelectedRun = run;
     document.getElementById("selected-run-title").textContent = run.name;
     document.getElementById("selected-run-meta").textContent =
-      `ID: ${run.id} · Tasks: ${(run.tasks || []).length} · Edges: ${(run.edges || []).length}`;
+      `ID: ${run.id} · Tasks: ${(run.tasks || []).length} · Edges: ${(run.edges || []).length} · Artifacts: ${(run.artifacts || []).length}`;
     document.getElementById("selected-run-badge").innerHTML =
       `<span class="badge badge-${escapeHtml(run.status)}">${escapeHtml(run.status)}</span>`;
 
     renderDAG(run);
+    if (selectedTaskId) {
+      const taskObj = (run.tasks || []).find((t) => t.id === selectedTaskId);
+      if (taskObj) {
+        await refreshSelectedTaskArtifact(selectedTaskId, taskObj, run);
+      }
+    }
   } catch {
     // Ignore transient errors.
+  }
+}
+
+async function refreshSelectedTaskArtifact(taskId, taskObj, run) {
+  const artifactsByTask = new Map((run?.artifacts || []).map((a) => [a.task_id, a]));
+  const parentIds = (run?.edges || [])
+    .filter((e) => e.child_task_id === taskId)
+    .map((e) => e.parent_task_id);
+  const hasAnyArtifact = artifactsByTask.has(taskId) || parentIds.some((pid) => artifactsByTask.has(pid));
+
+  if (!hasAnyArtifact) {
+    artifactMetaEl.textContent = `${taskObj?.task_key || taskId} · no artifact committed`;
+    artifactHashBadgeEl.textContent = "none";
+    artifactHashBadgeEl.className = "badge badge-idle";
+    artifactProvenanceEl.innerHTML = '<div class="muted small">No artifact or parent provenance recorded for this task.</div>';
+    artifactPayloadEl.textContent = "";
+    artifactPayloadEl.classList.add("hidden");
+    return;
+  }
+
+  try {
+    const { data: detail } = await apiFetch(`/v1/tasks/${taskId}/artifact`);
+    if (selectedTaskId !== taskId) return;
+
+    if (detail.artifact) {
+      artifactHashBadgeEl.textContent = `sha256:${detail.artifact.sha256_hex.slice(0, 12)}`;
+      artifactHashBadgeEl.className = "badge badge-artifact";
+      artifactHashBadgeEl.title = detail.artifact.sha256_hex;
+      artifactMetaEl.textContent =
+        `${detail.task_key} · attempt ${detail.artifact.attempt} · epoch ${detail.artifact.lease_epoch} · ${detail.artifact.size_bytes} B`;
+      artifactPayloadEl.textContent = JSON.stringify(detail.artifact.payload, null, 2);
+      artifactPayloadEl.classList.remove("hidden");
+    } else {
+      artifactHashBadgeEl.textContent = "no output";
+      artifactHashBadgeEl.className = "badge badge-idle";
+      artifactMetaEl.textContent = `${detail.task_key} · consumed upstream inputs only`;
+      artifactPayloadEl.textContent = "";
+      artifactPayloadEl.classList.add("hidden");
+    }
+
+    const consumed = detail.consumed_inputs || [];
+    if (consumed.length === 0) {
+      artifactProvenanceEl.innerHTML = '<div class="muted small">Root task · no parent artifact inputs consumed.</div>';
+    } else {
+      artifactProvenanceEl.innerHTML = consumed.map((c) => `
+        <div class="prov-chip" title="sha256:${escapeHtml(c.sha256_hex)}">
+          <strong>${escapeHtml(c.parent_task_key)}</strong>
+          · sha256:${escapeHtml(c.sha256_hex.slice(0, 12))}
+          · att:${c.attempt} ep:${c.lease_epoch} (${c.size_bytes} B)
+        </div>
+      `).join("");
+    }
+  } catch {
+    // Ignore transient fetch errors.
   }
 }
 
@@ -364,6 +445,7 @@ function renderDAG(run) {
     return;
   }
 
+  const artifactsByTask = new Map((run.artifacts || []).map((a) => [a.task_id, a]));
   const byId = new Map(tasks.map((t) => [t.id, t]));
   const parents = new Map(tasks.map((t) => [t.id, []]));
   const children = new Map(tasks.map((t) => [t.id, []]));
@@ -390,8 +472,8 @@ function renderDAG(run) {
     layers.get(d).push(t);
   }
 
-  const nodeW = 225;
-  const nodeH = 98;
+  const nodeW = 245;
+  const nodeH = 102;
   const gapX = 72;
   const gapY = 22;
   const padX = 20;
@@ -400,7 +482,7 @@ function renderDAG(run) {
   const maxDepth = Math.max(...layers.keys());
   const maxRows = Math.max(...Array.from(layers.values()).map((arr) => arr.length));
   const svgW = Math.max(600, padX * 2 + (maxDepth + 1) * nodeW + maxDepth * gapX);
-  const svgH = Math.max(260, padY * 2 + maxRows * nodeH + (maxRows - 1) * gapY);
+  const svgH = Math.max(250, padY * 2 + maxRows * nodeH + (maxRows - 1) * gapY);
 
   dagSvgEl.setAttribute("width", svgW);
   dagSvgEl.setAttribute("height", svgH);
@@ -441,6 +523,10 @@ function renderDAG(run) {
     const exitStr = t.exit_code !== undefined && t.exit_code !== null ? `exit=${t.exit_code}` : "";
     const workerStr = t.worker_id ? escapeHtml(t.worker_id) : "-";
     const truncBadge = t.output_truncated ? `<span class="badge badge-truncated">TRUNCATED</span>` : "";
+    const art = artifactsByTask.get(t.id);
+    const artBadge = art
+      ? `<span class="badge badge-artifact" title="sha256:${escapeHtml(art.sha256_hex)}">sha:${escapeHtml(art.sha256_hex.slice(0, 8))}</span>`
+      : "";
     const replayBtn = t.state === "dead_letter"
       ? `<button class="btn-replay" data-replay-id="${t.id}">Replay DLQ</button>`
       : "";
@@ -459,7 +545,7 @@ function renderDAG(run) {
             ${exitStr ? `<span>${exitStr}</span>` : ""}
           </div>
           <div class="dag-node-foot">
-            <span>${truncBadge}</span>
+            <span>${truncBadge}${artBadge}</span>
             <span>${replayBtn}</span>
           </div>
         </div>
@@ -477,11 +563,13 @@ function renderDAG(run) {
         return;
       }
       const tid = el.dataset.taskId;
+      const taskObj = byId.get(tid);
       if (selectedTaskId !== tid) {
         selectedTaskId = tid;
         renderDAG(run);
-        openLogStream(tid, byId.get(tid));
+        openLogStream(tid, taskObj);
       }
+      refreshSelectedTaskArtifact(tid, taskObj, latestSelectedRun || run);
     });
   });
 }

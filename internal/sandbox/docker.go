@@ -68,8 +68,14 @@ func (r *DockerRuntime) Name() domain.Runtime {
 }
 
 // Execute runs the task inside a hardened container with resource cgroups, read-only rootfs,
-// dropped capabilities, attached stdout/stderr demuxing before start, and deterministic cleanup.
-func (r *DockerRuntime) Execute(ctx context.Context, task domain.Task, sink *BoundedLogSink) (ExecutionResult, error) {
+// dropped capabilities, attached stdout/stderr demuxing + artifact interception before start,
+// and deterministic cleanup. Reserved runtime keys in extraEnv override task.Env.
+func (r *DockerRuntime) Execute(
+	ctx context.Context,
+	task domain.Task,
+	extraEnv map[string]string,
+	sink *BoundedLogSink,
+) (ExecutionResult, error) {
 	startTime := time.Now()
 
 	if len(r.allowedImages) > 0 {
@@ -91,8 +97,15 @@ func (r *DockerRuntime) Execute(ctx context.Context, task domain.Task, sink *Bou
 		}, err
 	}
 
-	envList := make([]string, 0, len(task.Env))
+	mergedEnv := make(map[string]string, len(task.Env)+len(extraEnv))
 	for k, v := range task.Env {
+		mergedEnv[k] = v
+	}
+	for k, v := range extraEnv {
+		mergedEnv[k] = v
+	}
+	envList := make([]string, 0, len(mergedEnv))
+	for k, v := range mergedEnv {
 		envList = append(envList, k+"="+v)
 	}
 	sort.Strings(envList)
@@ -171,9 +184,10 @@ func (r *DockerRuntime) Execute(ctx context.Context, task domain.Task, sink *Bou
 		}, fmt.Errorf("attach container %s: %w", containerID, err)
 	}
 
+	extractor := NewArtifactExtractor(sink.StdoutWriter(), domain.MaxArtifactBytes)
 	copyDone := make(chan error, 1)
 	go func() {
-		_, copyErr := stdcopy.StdCopy(sink.StdoutWriter(), sink.StderrWriter(), attachResp.Reader)
+		_, copyErr := stdcopy.StdCopy(extractor, sink.StderrWriter(), attachResp.Reader)
 		copyDone <- copyErr
 	}()
 
@@ -254,15 +268,19 @@ func (r *DockerRuntime) Execute(ctx context.Context, task domain.Task, sink *Bou
 		waitErr = fmt.Errorf("demux container logs: %w", copyErr)
 	}
 
+	extractedArtifact, artifactErr := extractor.Finalize()
+
 	inspectCtx, inspectCancel := context.WithTimeout(context.Background(), cleanupTimeout)
 	defer inspectCancel()
 	inspectResp, inspectErr := r.cli.ContainerInspect(inspectCtx, containerID)
 
 	res := ExecutionResult{
-		TimedOut:        timedOut,
-		Canceled:        canceled,
-		OutputTruncated: sink.Truncated(),
-		Duration:        time.Since(startTime),
+		TimedOut:          timedOut,
+		Canceled:          canceled,
+		OutputTruncated:   sink.Truncated(),
+		Duration:          time.Since(startTime),
+		ExtractedArtifact: extractedArtifact,
+		ArtifactError:     artifactErr,
 	}
 
 	if inspectErr == nil && inspectResp.State != nil {
@@ -286,6 +304,8 @@ func (r *DockerRuntime) Execute(ctx context.Context, task domain.Task, sink *Bou
 		res.ErrorMessage = fmt.Sprintf("container wait error: %v", waitErr)
 	case res.ExitCode != 0:
 		res.ErrorMessage = fmt.Sprintf("container exited with status %d", res.ExitCode)
+	case res.ArtifactError != nil:
+		res.ErrorMessage = res.ArtifactError.Error()
 	}
 
 	if waitErr != nil {

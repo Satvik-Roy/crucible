@@ -337,7 +337,7 @@ func TestAPISSELogStreamingAndReconnect(t *testing.T) {
 		t.Fatalf("run mismatch")
 	}
 
-	id1, err := s.AppendLogChunk(ctx, claimed.ID, claimed.Attempt, domain.LogStreamStdout, "line-1\n")
+	id1, err := s.AppendLogChunk(ctx, claimed.ID, "worker-sse", claimed.LeaseEpoch, claimed.Attempt, domain.LogStreamStdout, "line-1\n")
 	if err != nil {
 		t.Fatalf("AppendLogChunk 1: %v", err)
 	}
@@ -377,7 +377,7 @@ func TestAPISSELogStreamingAndReconnect(t *testing.T) {
 	_ = resp1.Body.Close()
 
 	// Append line 2 while client is disconnected.
-	id2, err := s.AppendLogChunk(ctx, claimed.ID, claimed.Attempt, domain.LogStreamStderr, "line-2\n")
+	id2, err := s.AppendLogChunk(ctx, claimed.ID, "worker-sse", claimed.LeaseEpoch, claimed.Attempt, domain.LogStreamStderr, "line-2\n")
 	if err != nil {
 		t.Fatalf("AppendLogChunk 2: %v", err)
 	}
@@ -413,12 +413,12 @@ func TestAPISSELogStreamingAndReconnect(t *testing.T) {
 	go func() {
 		time.Sleep(80 * time.Millisecond)
 		var appendErr error
-		id3, appendErr = s.AppendLogChunk(ctx, claimed.ID, claimed.Attempt, domain.LogStreamStdout, "line-3\n")
+		id3, appendErr = s.AppendLogChunk(ctx, claimed.ID, "worker-sse", claimed.LeaseEpoch, claimed.Attempt, domain.LogStreamStdout, "line-3\n")
 		if appendErr != nil {
 			doneErrCh <- appendErr
 			return
 		}
-		doneErrCh <- s.CompleteTaskSucceeded(ctx, claimed.ID, "worker-sse", claimed.LeaseEpoch, 0)
+		doneErrCh <- s.CompleteTaskSucceeded(ctx, claimed.ID, "worker-sse", claimed.LeaseEpoch, 0, nil)
 	}()
 
 	frame3, err := readSSEFrame(reader2)

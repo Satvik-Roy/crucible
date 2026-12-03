@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"sort"
+	"strings"
 	"syscall"
 	"time"
 
@@ -28,7 +29,13 @@ func (r *LocalRuntime) Name() domain.Runtime {
 }
 
 // Execute runs task.Command inside a dedicated process group and kills -pgid on timeout or cancellation.
-func (r *LocalRuntime) Execute(ctx context.Context, task domain.Task, sink *BoundedLogSink) (ExecutionResult, error) {
+// Reserved runtime keys in extraEnv override task.Env and host environment variables.
+func (r *LocalRuntime) Execute(
+	ctx context.Context,
+	task domain.Task,
+	extraEnv map[string]string,
+	sink *BoundedLogSink,
+) (ExecutionResult, error) {
 	startTime := time.Now()
 	if len(task.Command) == 0 {
 		return ExecutionResult{
@@ -41,22 +48,14 @@ func (r *LocalRuntime) Execute(ctx context.Context, task domain.Task, sink *Boun
 	runCtx, runCancel := context.WithTimeout(ctx, time.Duration(task.TimeoutSeconds)*time.Second)
 	defer runCancel()
 
+	extractor := NewArtifactExtractor(sink.StdoutWriter(), domain.MaxArtifactBytes)
+
 	// #nosec G204 -- local runtime intentionally executes configured task command inside an isolated process group
 	cmd := exec.Command(task.Command[0], task.Command[1:]...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Stdout = sink.StdoutWriter()
+	cmd.Stdout = extractor
 	cmd.Stderr = sink.StderrWriter()
-
-	env := append([]string{}, os.Environ()...)
-	extraKeys := make([]string, 0, len(task.Env))
-	for k := range task.Env {
-		extraKeys = append(extraKeys, k)
-	}
-	sort.Strings(extraKeys)
-	for _, k := range extraKeys {
-		env = append(env, k+"="+task.Env[k])
-	}
-	cmd.Env = env
+	cmd.Env = mergeLocalEnv(os.Environ(), task.Env, extraEnv)
 
 	if err := cmd.Start(); err != nil {
 		return ExecutionResult{
@@ -88,11 +87,15 @@ func (r *LocalRuntime) Execute(ctx context.Context, task domain.Task, sink *Boun
 		waitErr = <-waitDone
 	}
 
+	extractedArtifact, artifactErr := extractor.Finalize()
+
 	res := ExecutionResult{
-		TimedOut:        timedOut,
-		Canceled:        canceled,
-		OutputTruncated: sink.Truncated(),
-		Duration:        time.Since(startTime),
+		TimedOut:          timedOut,
+		Canceled:          canceled,
+		OutputTruncated:   sink.Truncated(),
+		Duration:          time.Since(startTime),
+		ExtractedArtifact: extractedArtifact,
+		ArtifactError:     artifactErr,
 	}
 
 	if waitErr != nil {
@@ -111,6 +114,8 @@ func (r *LocalRuntime) Execute(ctx context.Context, task domain.Task, sink *Boun
 		res.ErrorMessage = "local task execution canceled"
 	case waitErr != nil:
 		res.ErrorMessage = fmt.Sprintf("local process exited with error: %v", waitErr)
+	case res.ArtifactError != nil:
+		res.ErrorMessage = res.ArtifactError.Error()
 	}
 
 	return res, nil
@@ -119,4 +124,30 @@ func (r *LocalRuntime) Execute(ctx context.Context, task domain.Task, sink *Boun
 // CleanupOrphans is a no-op for LocalRuntime because process groups are killed and reaped synchronously.
 func (r *LocalRuntime) CleanupOrphans(_ context.Context, _ string) (int, error) {
 	return 0, nil
+}
+
+func mergeLocalEnv(base []string, taskEnv, extraEnv map[string]string) []string {
+	merged := make(map[string]string, len(base)+len(taskEnv)+len(extraEnv))
+	for _, entry := range base {
+		k, v, ok := strings.Cut(entry, "=")
+		if ok && k != "" {
+			merged[k] = v
+		}
+	}
+	for k, v := range taskEnv {
+		merged[k] = v
+	}
+	for k, v := range extraEnv {
+		merged[k] = v
+	}
+	keys := make([]string, 0, len(merged))
+	for k := range merged {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, k+"="+merged[k])
+	}
+	return out
 }

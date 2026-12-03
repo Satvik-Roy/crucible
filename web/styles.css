@@ -196,17 +196,18 @@ textarea#dag-json {
 .badge-failed { background: rgba(239, 68, 68, 0.18); color: #fca5a5; }
 .badge-dead_letter { background: rgba(236, 72, 153, 0.2); color: #f9a8d4; }
 .badge-truncated { background: rgba(245, 158, 11, 0.2); color: #fcd34d; }
+.badge-artifact { background: rgba(6, 182, 212, 0.18); color: #67e8f9; text-transform: none; }
 .badge-idle { background: #1e293b; color: #94a3b8; }
 
-.dag-panel { min-height: 330px; }
+.dag-panel { min-height: 310px; }
 .dag-viewport {
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 8px;
   overflow: auto;
-  min-height: 270px;
+  min-height: 255px;
 }
-.dag-svg { display: block; min-width: 100%; min-height: 265px; }
+.dag-svg { display: block; min-width: 100%; min-height: 250px; }
 
 .dag-node-card {
   background: var(--panel-alt);
@@ -230,7 +231,7 @@ textarea#dag-json {
 .dag-node-meta { font-family: var(--mono); font-size: 10.5px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 6px; }
 .dag-node-foot { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
 
-.log-panel { flex: 1; min-height: 280px; }
+.log-panel { flex: 1; min-height: 240px; }
 .log-title-group { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
 .log-controls { display: flex; align-items: center; gap: 8px; }
 .log-terminal {
@@ -241,7 +242,7 @@ textarea#dag-json {
   padding: 10px 12px;
   font-family: var(--mono);
   font-size: 12px;
-  height: 290px;
+  height: 240px;
   overflow-y: auto;
   white-space: pre-wrap;
   word-break: break-word;
@@ -249,6 +250,33 @@ textarea#dag-json {
 .log-line-stdout { color: #e2e8f0; }
 .log-line-stderr { color: #fca5a5; }
 .log-line-system { color: var(--sys); font-style: italic; }
+
+.artifact-panel { min-height: 150px; }
+.artifact-provenance { display: flex; flex-wrap: wrap; gap: 8px; }
+.prov-chip {
+  background: var(--panel-alt);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 5px 9px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: #cbd5e1;
+}
+.artifact-payload {
+  margin: 0;
+  background: #06090f;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: #a5f3fc;
+  max-height: 200px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.hidden { display: none; }
 
 .muted { color: var(--muted); }
 .small { font-size: 12px; }

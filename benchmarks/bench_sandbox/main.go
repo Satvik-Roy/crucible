@@ -195,7 +195,7 @@ func runSingleSandbox(ctx context.Context, rt *sandbox.DockerRuntime, spec image
 	execCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 
-	res, err := rt.Execute(execCtx, task, sink)
+	res, err := rt.Execute(execCtx, task, nil, sink)
 	if err != nil {
 		return err
 	}

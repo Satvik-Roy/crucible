@@ -468,7 +468,7 @@ func TestLocalRuntime_ProcessGroupKillSubshellOnTimeout(t *testing.T) {
 		TimeoutSeconds: 1,
 	}
 
-	res, err := rt.Execute(context.Background(), task, sink)
+	res, err := rt.Execute(context.Background(), task, nil, sink)
 	if err != nil {
 		t.Fatalf("LocalRuntime.Execute returned unexpected error: %v", err)
 	}

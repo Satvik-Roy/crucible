@@ -6,10 +6,12 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -204,6 +206,34 @@ func (p *Pool) executeTask(drainCtx context.Context, slotID int, task *domain.Ta
 		return
 	}
 
+	extraEnv, provLog, prepErr := p.prepareTaskArtifactInputs(drainCtx, task)
+	if prepErr != nil {
+		termCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = p.store.AppendLogChunk(termCtx, task.ID, p.cfg.WorkerID, task.LeaseEpoch, task.Attempt,
+			domain.LogStreamSystem, fmt.Sprintf("[crucible] input preparation failed: %v\n", prepErr))
+		exitCode := int32(1)
+		if err := p.store.CompleteTaskFailed(termCtx, task.ID, p.cfg.WorkerID, task.LeaseEpoch, &exitCode, prepErr.Error()); err != nil && !errors.Is(err, domain.ErrLeaseLost) {
+			p.logger.Error("complete task failed on input prep error", "task_id", task.ID, "error", err)
+		}
+		return
+	}
+
+	if provLog != "" {
+		logCtx, logCancel := context.WithTimeout(drainCtx, 5*time.Second)
+		_, logErr := p.store.AppendLogChunk(logCtx, task.ID, p.cfg.WorkerID, task.LeaseEpoch, task.Attempt,
+			domain.LogStreamSystem, provLog)
+		logCancel()
+		if errors.Is(logErr, domain.ErrLeaseLost) {
+			p.logger.Warn("lease lost before sandbox start; aborting task",
+				"task_id", task.ID, "lease_epoch", task.LeaseEpoch)
+			return
+		}
+		if logErr != nil {
+			p.logger.Warn("failed to append provenance system log", "task_id", task.ID, "error", logErr)
+		}
+	}
+
 	execCtx, execCancel := context.WithCancel(drainCtx)
 	defer execCancel()
 
@@ -214,9 +244,13 @@ func (p *Pool) executeTask(drainCtx context.Context, slotID int, task *domain.Ta
 		p.cfg.LogFlushInterval,
 		p.cfg.LogFlushBatchBytes,
 		func(flushCtx context.Context, stream, chunk string) error {
-			_, err := p.store.AppendLogChunk(flushCtx, task.ID, task.Attempt, stream, chunk)
+			_, err := p.store.AppendLogChunk(flushCtx, task.ID, p.cfg.WorkerID, task.LeaseEpoch, task.Attempt, stream, chunk)
 			return err
 		},
+		sandbox.WithOnLeaseLost(func() {
+			leaseLost.Store(true)
+			execCancel()
+		}),
 	)
 
 	hbCtx, hbCancel := context.WithCancel(context.Background())
@@ -227,14 +261,18 @@ func (p *Pool) executeTask(drainCtx context.Context, slotID int, task *domain.Ta
 		p.taskHeartbeatLoop(hbCtx, task, &leaseLost, execCancel)
 	}()
 
-	res, execErr := rt.Execute(execCtx, *task, sink)
+	res, execErr := rt.Execute(execCtx, *task, extraEnv, sink)
 
 	hbCancel()
 	hbWG.Wait()
 
 	flushCtx, flushCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	if closeErr := sink.Close(flushCtx); closeErr != nil {
-		p.logger.Warn("log sink close error", "task_id", task.ID, "slot", slotID, "error", closeErr)
+		if errors.Is(closeErr, domain.ErrLeaseLost) {
+			leaseLost.Store(true)
+		} else {
+			p.logger.Warn("log sink close error", "task_id", task.ID, "slot", slotID, "error", closeErr)
+		}
 	}
 	flushCancel()
 
@@ -256,8 +294,16 @@ func (p *Pool) executeTask(drainCtx context.Context, slotID int, task *domain.Ta
 		}
 	}
 
-	if execErr == nil && !res.TimedOut && !res.OOMKilled && !res.Canceled && res.ExitCode == 0 {
-		if err := p.store.CompleteTaskSucceeded(termCtx, task.ID, p.cfg.WorkerID, task.LeaseEpoch, res.ExitCode); err != nil {
+	if execErr == nil && !res.TimedOut && !res.OOMKilled && !res.Canceled && res.ArtifactError == nil && res.ExitCode == 0 {
+		if res.ExtractedArtifact != nil {
+			artLog := fmt.Sprintf("[crucible] extracted artifact sha256=%s size_bytes=%d\n",
+				res.ExtractedArtifact.SHA256Hex, res.ExtractedArtifact.SizeBytes)
+			if _, logErr := p.store.AppendLogChunk(termCtx, task.ID, p.cfg.WorkerID, task.LeaseEpoch, task.Attempt,
+				domain.LogStreamSystem, artLog); errors.Is(logErr, domain.ErrLeaseLost) {
+				return
+			}
+		}
+		if err := p.store.CompleteTaskSucceeded(termCtx, task.ID, p.cfg.WorkerID, task.LeaseEpoch, res.ExitCode, res.ExtractedArtifact); err != nil {
 			if !errors.Is(err, domain.ErrLeaseLost) {
 				p.logger.Error("complete task succeeded failed", "task_id", task.ID, "error", err)
 			}
@@ -266,6 +312,9 @@ func (p *Pool) executeTask(drainCtx context.Context, slotID int, task *domain.Ta
 	}
 
 	errMsg := res.ErrorMessage
+	if errMsg == "" && res.ArtifactError != nil {
+		errMsg = res.ArtifactError.Error()
+	}
 	if errMsg == "" && execErr != nil {
 		errMsg = execErr.Error()
 	}
@@ -278,6 +327,58 @@ func (p *Pool) executeTask(drainCtx context.Context, slotID int, task *domain.Ta
 			p.logger.Error("complete task failed error", "task_id", task.ID, "error", err)
 		}
 	}
+}
+
+func (p *Pool) prepareTaskArtifactInputs(ctx context.Context, task *domain.Task) (map[string]string, string, error) {
+	prepCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	parents, err := p.store.GetParentArtifacts(prepCtx, task.ID)
+	if err != nil {
+		return nil, "", fmt.Errorf("load parent artifacts: %w", err)
+	}
+
+	inputsMap := make(map[string]json.RawMessage, len(parents))
+	provenance := make([]domain.ConsumedArtifactMeta, 0, len(parents))
+	provSummaries := make([]string, 0, len(parents))
+
+	for _, art := range parents {
+		inputsMap[art.TaskKey] = art.Payload
+		provenance = append(provenance, domain.ConsumedArtifactMeta{
+			ParentTaskID:  art.TaskID,
+			ParentTaskKey: art.TaskKey,
+			Attempt:       art.Attempt,
+			LeaseEpoch:    art.LeaseEpoch,
+			SHA256Hex:     art.SHA256Hex,
+			SizeBytes:     art.SizeBytes,
+		})
+		provSummaries = append(provSummaries, fmt.Sprintf("%s (sha256:%s)", art.TaskKey, art.SHA256Hex[:12]))
+	}
+
+	inputsJSON, err := json.Marshal(inputsMap)
+	if err != nil {
+		return nil, "", fmt.Errorf("marshal CRUCIBLE_INPUTS_JSON: %w", err)
+	}
+	if len(inputsJSON) > domain.MaxChildInputsBytes {
+		return nil, "", fmt.Errorf("%w: assembled inputs %d bytes exceed %d limit",
+			domain.ErrInputsTooLarge, len(inputsJSON), domain.MaxChildInputsBytes)
+	}
+
+	provJSON, err := json.Marshal(provenance)
+	if err != nil {
+		return nil, "", fmt.Errorf("marshal CRUCIBLE_INPUT_PROVENANCE_JSON: %w", err)
+	}
+
+	extraEnv := map[string]string{
+		"CRUCIBLE_INPUTS_JSON":           string(inputsJSON),
+		"CRUCIBLE_INPUT_PROVENANCE_JSON": string(provJSON),
+	}
+
+	var provLog string
+	if len(provSummaries) > 0 {
+		provLog = fmt.Sprintf("[crucible] injected parent artifacts: %s\n", strings.Join(provSummaries, ", "))
+	}
+	return extraEnv, provLog, nil
 }
 
 func (p *Pool) taskHeartbeatLoop(ctx context.Context, task *domain.Task, leaseLost *atomic.Bool, execCancel context.CancelFunc) {

@@ -3,6 +3,7 @@ package sandbox
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -17,6 +18,16 @@ import (
 // LogFlushFunc persists a sanitized log chunk for a given stream to durable storage.
 type LogFlushFunc func(ctx context.Context, stream, chunk string) error
 
+// SinkOption configures optional BoundedLogSink behavior.
+type SinkOption func(*BoundedLogSink)
+
+// WithOnLeaseLost registers a callback invoked once when LogFlushFunc returns domain.ErrLeaseLost.
+func WithOnLeaseLost(fn func()) SinkOption {
+	return func(s *BoundedLogSink) {
+		s.onLeaseLost = fn
+	}
+}
+
 type pendingChunk struct {
 	stream string
 	data   string
@@ -30,6 +41,7 @@ type BoundedLogSink struct {
 	flushInterval   time.Duration
 	flushBatchBytes int
 	flushFn         LogFlushFunc
+	onLeaseLost     func()
 
 	usedBytes atomic.Int64
 	truncated atomic.Bool
@@ -39,17 +51,24 @@ type BoundedLogSink struct {
 	pendingBytes int
 	closed       bool
 
-	notifyCh  chan struct{}
-	stopCh    chan struct{}
-	doneCh    chan struct{}
-	closeOnce sync.Once
+	notifyCh      chan struct{}
+	stopCh        chan struct{}
+	doneCh        chan struct{}
+	closeOnce     sync.Once
+	leaseLostOnce sync.Once
 
 	errMu    sync.Mutex
 	flushErr error
 }
 
 // NewBoundedLogSink constructs and starts a BoundedLogSink with the specified cap and flush policy.
-func NewBoundedLogSink(maxBytes int64, flushInterval time.Duration, flushBatchBytes int, flushFn LogFlushFunc) *BoundedLogSink {
+func NewBoundedLogSink(
+	maxBytes int64,
+	flushInterval time.Duration,
+	flushBatchBytes int,
+	flushFn LogFlushFunc,
+	opts ...SinkOption,
+) *BoundedLogSink {
 	if maxBytes <= 0 {
 		maxBytes = 262144
 	}
@@ -68,6 +87,11 @@ func NewBoundedLogSink(maxBytes int64, flushInterval time.Duration, flushBatchBy
 		notifyCh:        make(chan struct{}, 1),
 		stopCh:          make(chan struct{}),
 		doneCh:          make(chan struct{}),
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
 	}
 
 	go s.flushLoop()
@@ -246,6 +270,9 @@ func (s *BoundedLogSink) flushPending(ctx context.Context) error {
 
 	for _, chunk := range batch {
 		if err := s.flushFn(ctx, chunk.stream, chunk.data); err != nil {
+			if errors.Is(err, domain.ErrLeaseLost) && s.onLeaseLost != nil {
+				s.leaseLostOnce.Do(s.onLeaseLost)
+			}
 			return err
 		}
 	}

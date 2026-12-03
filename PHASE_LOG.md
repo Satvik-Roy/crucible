@@ -1,11 +1,11 @@
 # Crucible — Phase Log
 
 ## Live System Snapshot
-- **Current Phase:** Phase 4 Complete — Ship Ready (Hardened Cleanup, Reproducible Benchmarks, Playwright E2E, Staff README)
+- **Current Phase:** Phase 5 Complete — Epoch-Fenced Log Writes, Content-Addressed DAG Artifact Handoff & Artifact Provenance Console
 - **Go / DB / Runtime Stack:** Go 1.23+ (`go1.26.8`), PostgreSQL 16 (`postgres:16-alpine`, port `5433`), Docker Engine `29.1.3` (`github.com/docker/docker v28.5.2+incompatible`), `pgx/v5`, `golangci-lint v2.15.0`, Node `v22.18.0` + Playwright `1.59.1`
-- **Implemented Packages:** `internal/config`, `internal/domain`, `internal/store`, `internal/sandbox` (worker-scoped `CleanupOrphans`), `internal/worker`, `internal/api`, `web` (embedded UI), `cmd/api`, `cmd/worker`, `benchmarks/{bench_scheduler,bench_sandbox,bench_chaos}`, `tests/e2e/smoke.js`
+- **Implemented Packages:** `internal/config`, `internal/domain` (incl. canonical JSON/SHA-256 artifacts), `internal/store` (`003_task_artifacts.sql`, CTE fenced `AppendLogChunk`, transactional `task_artifacts`), `internal/sandbox` (`ArtifactExtractor`, `WithOnLeaseLost`, `extraEnv` override), `internal/worker`, `internal/api` (`GET /v1/tasks/{id}/artifact`), `web` (Artifact Provenance inspector), `cmd/api`, `cmd/worker`, `benchmarks/{bench_scheduler,bench_sandbox,bench_chaos}`, `tests/e2e/smoke.js`
 - **Container Stack:** `crucible-api:latest` (`19MB`, non-root `crucible` user on `:8080`), `crucible-worker:latest` (`19.8MB`, 2 Docker-mode workers `worker-1`/`worker-2`), `postgres:16-alpine`
-- **Verification Status:** `golangci-lint run ./...` (0 issues); `go test -race -count=1 ./...` (6 domain + 3 sandbox + 19 integration tests PASS); `make bench` (847.60 tasks/s peak scheduler, 17.58 sandboxes/s `alpine:3.20` / 13.48 `python:3.12-alpine`, 1691.89 ms `SIGKILL` reap / 11.70s full recovery); `npm run test:e2e` PASS (0 page/console errors); 0 orphan `crucible.managed=true` containers
+- **Verification Status:** `golangci-lint run ./...` (0 issues); `go test -v -race -count=1 ./...` (6 domain + 8 sandbox + 25 integration tests PASS in `18.964s`); `make build` PASS; `docker compose up -d --build --wait` + `npm run test:e2e` PASS (0 page/console errors); 0 orphan `crucible.managed=true` containers
 
 ---
 
@@ -14,7 +14,7 @@
 - Created `001_init.sql` (`runs`, `tasks`, `task_edges`, `task_logs`, `workers`, partial dispatch/lease indexes) and advisory-locked embedded `Migrate`.
 - Implemented `internal/domain` types, sentinel errors, and `ValidateCreateRunRequest` (bounds checks, duplicate keys, unknown deps, Kahn cycle detection).
 - Implemented `internal/store` fenced dispatch (`ClaimNextTask`, `RenewLease`, `CompleteTaskSucceeded`, `CompleteTaskFailed`), `ReapExpiredLeases`, `ReplayDeadLetterTask`, and cursor-paginated logs with deterministic `ORDER BY id ASC FOR UPDATE` locking and parent `runs FOR UPDATE` completion evaluation.
-- Verified: `golangci-lint run ./...` -> 0 issues; `DATABASE_URL="postgres://crucible:crucible@127.0.0.1:5433/crucible?sslmode=disable" go test -v -race -count=1 ./...` -> PASS (`crucible/internal/domain`, `crucible/tests/integration`).
+- Verified: `golangci-lint run ./...` -> 0 issues; `DATABASE_URL="postgres://crucible:crucible@127.0.0.1:5433/crucible?sslmode=disable\" go test -v -race -count=1 ./...` -> PASS (`crucible/internal/domain`, `crucible/tests/integration`).
 
 ### Phase 2 — Config, LISTEN/NOTIFY Worker Pool, Hardened Docker & Local Runtimes (2026-11-28)
 - Added `internal/config` (`WorkerConfig` env parsing + `HEARTBEAT_INTERVAL_MS < LEASE_TTL_MS/2` validation) and `002_task_runtime.sql` adding `tasks.runtime` + updated `idx_tasks_ready_dispatch`.
@@ -35,3 +35,9 @@
 - Added `benchmarks/bench_scheduler`, `benchmarks/bench_sandbox`, and `benchmarks/bench_chaos`, plus `package.json`, `tests/e2e/smoke.js`, and `README.md` with Mermaid architecture/state diagrams and Staff-level tradeoff analysis.
 - Measured benchmarks (`i5-1235U`, 12 CPUs): Scheduler peak `847.60 tasks/s` (`c=16`, `24.69 ms` dispatch p50 at `c=32`, 0 dupes/deadlocks); Sandbox `17.58/s` `alpine:3.20` (`c=8`, `194.81 ms` p50 at `c=1`) & `13.48/s` `python:3.12-alpine` (`c=8`); Chaos `SIGKILL` reaped in `1691.89 ms`, `3/3` runs (`12/12` tasks) recovered in `11.70 s`, `0` leftovers.
 - Verified: `golangci-lint run ./...` -> 0 issues; `go test -race -count=1 ./...` -> PASS; `docker compose up -d --build --wait` + `npm run test:e2e` -> PASS (0 console/page errors, 0 leftover containers).
+
+### Phase 5 — Epoch-Fenced Log Writes, Content-Addressed Artifact Handoff & Provenance UI (2026-12-03)
+- Enforced single-statement CTE `lease_epoch` fencing in `store.AppendLogChunk` returning `domain.ErrLeaseLost`, wired `WithOnLeaseLost` on `BoundedLogSink` to immediately cancel zombie `execCtx`, and locked parent `runs FOR UPDATE` before `task_artifacts` FK inserts / child locks in `CompleteTaskSucceeded`, `CompleteTaskFailed`, `ReapExpiredLeases`, and `ReplayDeadLetterTask` (eliminating `SQLSTATE 40P01` upgrade deadlocks).
+- Added `003_task_artifacts.sql` (`task_artifacts`), `domain.CanonicalizeArtifact` (`<= 64 KiB` sorted JSON + SHA-256), `O(64 KiB)` streaming `sandbox.ArtifactExtractor` (`__CRUCIBLE_ARTIFACT__=`), direct-parent `task_edges` artifact injection via tamper-resistant `CRUCIBLE_INPUTS_JSON` (`<= 96 KiB`) + `CRUCIBLE_INPUT_PROVENANCE_JSON`, and `GET /v1/tasks/{id}/artifact` + `Run.Artifacts`.
+- Upgraded `examples/eval_diamond_dag.json` & `web/app.js` preset to real `merge_intervals` model evaluation (`model_beta` wins `1.00` vs `model_alpha` `0.50`), added `sha:` node badges + Artifact Provenance UI panel, and documented guarantees/threat boundaries in `README.md`.
+- Verified: `golangci-lint run ./...` (0 issues); `go test -v -race -count=1 ./...` (6 domain + 8 sandbox + 25 integration tests PASS in `18.964s`); `make build` PASS; `docker compose up -d --build --wait` + `npm run test:e2e` PASS (0 page/console errors); 0 leftover `crucible.managed=true` containers.

@@ -2,6 +2,7 @@
 package domain
 
 import (
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -18,6 +19,12 @@ const (
 	RuntimeModeDocker string  = "docker"
 	RuntimeModeLocal  string  = "local"
 	RuntimeModeBoth   string  = "both"
+)
+
+// Bounded artifact handoff byte caps.
+const (
+	MaxArtifactBytes    = 65536
+	MaxChildInputsBytes = 98304
 )
 
 // Run status constants.
@@ -60,6 +67,10 @@ var (
 	ErrInvalidDAG        = errors.New("invalid DAG")
 	ErrInvalidTransition = errors.New("invalid state transition")
 	ErrConflict          = errors.New("conflict")
+	ErrArtifactTooLarge  = errors.New("artifact exceeds maximum allowed size")
+	ErrInvalidArtifact   = errors.New("invalid artifact JSON payload")
+	ErrDuplicateArtifact = errors.New("duplicate artifact marker emitted")
+	ErrInputsTooLarge    = errors.New("parent inputs exceed maximum allowed size")
 )
 
 // RunTaskSummary aggregates per-state task counts for a Run.
@@ -86,6 +97,45 @@ type Run struct {
 	TaskSummary    *RunTaskSummary `json:"task_summary,omitempty"`
 	Tasks          []Task          `json:"tasks,omitempty"`
 	Edges          []TaskEdge      `json:"edges,omitempty"`
+	Artifacts      []TaskArtifact  `json:"artifacts,omitempty"`
+}
+
+// TaskArtifact represents a persisted, content-addressed JSON output artifact for a task.
+type TaskArtifact struct {
+	TaskID     uuid.UUID       `json:"task_id"`
+	RunID      uuid.UUID       `json:"run_id"`
+	TaskKey    string          `json:"task_key"`
+	Attempt    int32           `json:"attempt"`
+	LeaseEpoch int64           `json:"lease_epoch"`
+	SHA256Hex  string          `json:"sha256_hex"`
+	SizeBytes  int             `json:"size_bytes"`
+	Payload    json.RawMessage `json:"payload"`
+	CreatedAt  time.Time       `json:"created_at"`
+}
+
+// ArtifactSubmission holds a validated, canonicalized JSON artifact ready for fenced persistence.
+type ArtifactSubmission struct {
+	SHA256Hex string          `json:"sha256_hex"`
+	SizeBytes int             `json:"size_bytes"`
+	Payload   json.RawMessage `json:"payload"`
+}
+
+// ConsumedArtifactMeta records provenance metadata for an upstream parent artifact passed to a child task.
+type ConsumedArtifactMeta struct {
+	ParentTaskID  uuid.UUID `json:"parent_task_id"`
+	ParentTaskKey string    `json:"parent_task_key"`
+	Attempt       int32     `json:"attempt"`
+	LeaseEpoch    int64     `json:"lease_epoch"`
+	SHA256Hex     string    `json:"sha256_hex"`
+	SizeBytes     int       `json:"size_bytes"`
+}
+
+// TaskArtifactDetail describes a task's persisted artifact alongside direct-parent provenance inputs.
+type TaskArtifactDetail struct {
+	TaskID         uuid.UUID              `json:"task_id"`
+	TaskKey        string                 `json:"task_key"`
+	Artifact       *TaskArtifact          `json:"artifact,omitempty"`
+	ConsumedInputs []ConsumedArtifactMeta `json:"consumed_inputs"`
 }
 
 // SystemMetrics summarizes cluster-wide run, task, worker, and reaper telemetry.

@@ -97,6 +97,20 @@
         </div>
         <pre id="log-terminal" class="log-terminal"></pre>
       </section>
+
+      <section class="panel artifact-panel" id="artifact-panel">
+        <div class="panel-header">
+          <div class="log-title-group">
+            <h2>Artifact Provenance</h2>
+            <span id="artifact-meta" class="muted small">Click any DAG node to inspect its SHA-256 artifact and consumed parent hashes</span>
+          </div>
+          <span id="artifact-hash-badge" class="badge badge-idle">none</span>
+        </div>
+        <div id="artifact-provenance" class="artifact-provenance">
+          <div class="muted small">No task selected.</div>
+        </div>
+        <pre id="artifact-payload" class="artifact-payload hidden"></pre>
+      </section>
     </section>
   </main>
 

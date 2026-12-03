@@ -2,71 +2,75 @@
   "name": "python-eval-diamond-dag",
   "tasks": [
     {
-      "key": "generate_cases",
-      "name": "Generate Eval Cases",
+      "key": "generate_benchmark_suite",
+      "name": "Generate Eval Benchmark Suite",
       "runtime": "docker",
       "image": "python:3.12-alpine",
       "command": [
         "python3",
         "-c",
-        "import json; cases=[{'id':i,'x':i,'expected':i*i} for i in range(1,6)]; print('CASE_DATA=' + json.dumps(cases))"
+        "import json\nsuite = {\n  'task': 'merge_intervals',\n  'test_cases': [\n    {'input': [[1, 3], [2, 6], [8, 10]], 'expected': [[1, 6], [8, 10]]},\n    {'input': [[5, 7], [1, 6]], 'expected': [[1, 7]]},\n    {'input': [[1, 10], [2, 5]], 'expected': [[1, 10]]},\n    {'input': [], 'expected': []}\n  ],\n  'candidates': {\n    'model_alpha': 'def solve(ivs):\\n  if not ivs: return []\\n  out=[ivs[0][:]]\\n  for s,e in ivs[1:]:\\n    if s<=out[-1][1]: out[-1][1]=e\\n    else: out.append([s,e])\\n  return out',\n    'model_beta': 'def solve(ivs):\\n  out=[]\\n  for s,e in sorted(ivs):\\n    if not out or s>out[-1][1]: out.append([s,e])\\n    else: out[-1][1]=max(out[-1][1],e)\\n  return out'\n  }\n}\nprint(f\"[gen] prepared {len(suite['test_cases'])} eval cases for 2 candidate models\")\nprint('__CRUCIBLE_ARTIFACT__=' + json.dumps(suite))"
       ],
       "cpu_millicores": 250,
       "memory_mb": 64,
       "pids_limit": 32,
       "timeout_seconds": 15,
-      "max_attempts": 2
+      "max_attempts": 2,
+      "network_disabled": true
     },
     {
-      "key": "eval_correctness",
-      "name": "Eval Correctness",
+      "key": "eval_model_alpha",
+      "name": "Evaluate Candidate Model Alpha",
       "runtime": "docker",
       "image": "python:3.12-alpine",
-      "depends_on": ["generate_cases"],
+      "depends_on": ["generate_benchmark_suite"],
       "command": [
         "python3",
         "-c",
-        "print('correctness_passed=5/5 score=1.00')"
+        "import json, os\ninp = json.loads(os.environ['CRUCIBLE_INPUTS_JSON'])['generate_benchmark_suite']\nns = {}\nexec(inp['candidates']['model_alpha'], ns)\nfn = ns['solve']\npassed = 0\nfailures = []\nfor i, tc in enumerate(inp['test_cases']):\n  got = fn([list(x) for x in tc['input']])\n  if got == tc['expected']:\n    passed += 1\n  else:\n    failures.append({'case': i, 'got': got, 'expected': tc['expected']})\ntotal = len(inp['test_cases'])\nscore = passed / total\nprint(f\"[eval] model=model_alpha passed={passed}/{total} pass_rate={score:.2f}\")\nprint('__CRUCIBLE_ARTIFACT__=' + json.dumps({'model': 'model_alpha', 'passed': passed, 'total': total, 'pass_rate': score, 'failures': failures}))"
       ],
       "cpu_millicores": 250,
       "memory_mb": 64,
       "pids_limit": 32,
       "timeout_seconds": 15,
-      "max_attempts": 2
+      "max_attempts": 2,
+      "network_disabled": true
     },
     {
-      "key": "eval_edge_cases",
-      "name": "Eval Edge Cases",
+      "key": "eval_model_beta",
+      "name": "Evaluate Candidate Model Beta",
       "runtime": "docker",
       "image": "python:3.12-alpine",
-      "depends_on": ["generate_cases"],
+      "depends_on": ["generate_benchmark_suite"],
       "command": [
         "python3",
         "-c",
-        "print('edge_cases_passed=4/4 score=1.00')"
+        "import json, os\ninp = json.loads(os.environ['CRUCIBLE_INPUTS_JSON'])['generate_benchmark_suite']\nns = {}\nexec(inp['candidates']['model_beta'], ns)\nfn = ns['solve']\npassed = 0\nfailures = []\nfor i, tc in enumerate(inp['test_cases']):\n  got = fn([list(x) for x in tc['input']])\n  if got == tc['expected']:\n    passed += 1\n  else:\n    failures.append({'case': i, 'got': got, 'expected': tc['expected']})\ntotal = len(inp['test_cases'])\nscore = passed / total\nprint(f\"[eval] model=model_beta passed={passed}/{total} pass_rate={score:.2f}\")\nprint('__CRUCIBLE_ARTIFACT__=' + json.dumps({'model': 'model_beta', 'passed': passed, 'total': total, 'pass_rate': score, 'failures': failures}))"
       ],
       "cpu_millicores": 250,
       "memory_mb": 64,
       "pids_limit": 32,
       "timeout_seconds": 15,
-      "max_attempts": 2
+      "max_attempts": 2,
+      "network_disabled": true
     },
     {
-      "key": "aggregate_score",
-      "name": "Aggregate Eval Score",
+      "key": "aggregate_verdict",
+      "name": "Aggregate Eval Verdict",
       "runtime": "docker",
       "image": "python:3.12-alpine",
-      "depends_on": ["eval_correctness", "eval_edge_cases"],
+      "depends_on": ["eval_model_alpha", "eval_model_beta"],
       "command": [
         "python3",
         "-c",
-        "print('FINAL_SCORE=1.00 STATUS=PASS')"
+        "import json, os\ninputs = json.loads(os.environ['CRUCIBLE_INPUTS_JSON'])\nprov = json.loads(os.environ['CRUCIBLE_INPUT_PROVENANCE_JSON'])\na = inputs['eval_model_alpha']\nb = inputs['eval_model_beta']\nwinner = max([a, b], key=lambda r: (r['pass_rate'], r['model']))['model']\nhashes = {p['parent_task_key']: p['sha256_hex'] for p in prov}\nprint(f\"FINAL_VERDICT winner={winner} alpha={a['pass_rate']:.2f} beta={b['pass_rate']:.2f}\")\nprint('__CRUCIBLE_ARTIFACT__=' + json.dumps({'winner': winner, 'scores': {'model_alpha': a['pass_rate'], 'model_beta': b['pass_rate']}, 'parent_hashes': hashes}))"
       ],
       "cpu_millicores": 250,
       "memory_mb": 64,
       "pids_limit": 32,
       "timeout_seconds": 15,
-      "max_attempts": 2
+      "max_attempts": 2,
+      "network_disabled": true
     }
   ]
 }
