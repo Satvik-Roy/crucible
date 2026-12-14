@@ -243,7 +243,7 @@ func flushSSE(rc *http.ResponseController, w http.ResponseWriter) error {
 
 func isTerminalTaskState(state string) bool {
 	switch state {
-	case domain.TaskStatusSucceeded, domain.TaskStatusFailed, domain.TaskStatusDeadLetter:
+	case domain.TaskStatusSucceeded, domain.TaskStatusFailed, domain.TaskStatusDeadLetter, domain.TaskStateCancelled:
 		return true
 	default:
 		return false

@@ -22,6 +22,7 @@ const (
 	defaultBaseRetryBackoff = 50 * time.Millisecond
 	defaultMaxRetryBackoff  = 5 * time.Second
 	tasksNotifyChannel      = "crucible_tasks"
+	cancelNotifyChannel     = "crucible_cancel"
 )
 
 // Store wraps a PostgreSQL connection pool and provides transactional Crucible state-machine operations.
@@ -291,7 +292,8 @@ func (s *Store) ListRunsFiltered(ctx context.Context, status string, limit, offs
 		       COUNT(*) FILTER (WHERE t.state = 'running')::int AS running_tasks,
 		       COUNT(*) FILTER (WHERE t.state = 'succeeded')::int AS succeeded_tasks,
 		       COUNT(*) FILTER (WHERE t.state = 'failed')::int AS failed_tasks,
-		       COUNT(*) FILTER (WHERE t.state = 'dead_letter')::int AS dead_letter_tasks
+		       COUNT(*) FILTER (WHERE t.state = 'dead_letter')::int AS dead_letter_tasks,
+		       COUNT(*) FILTER (WHERE t.state = 'cancelled')::int AS cancelled_tasks
 		FROM runs r
 		LEFT JOIN tasks t ON t.run_id = r.id
 		WHERE ($1 = '' OR r.status = $1)
@@ -312,7 +314,7 @@ func (s *Store) ListRunsFiltered(ctx context.Context, status string, limit, offs
 			&r.ID, &r.Name, &r.IdempotencyKey, &r.Status,
 			&r.CreatedAt, &r.StartedAt, &r.FinishedAt, &r.UpdatedAt,
 			&summary.Total, &summary.Pending, &summary.Ready,
-			&summary.Running, &summary.Succeeded, &summary.Failed, &summary.DeadLetter,
+			&summary.Running, &summary.Succeeded, &summary.Failed, &summary.DeadLetter, &summary.Cancelled,
 		); err != nil {
 			return nil, fmt.Errorf("scan run: %w", err)
 		}
@@ -342,6 +344,7 @@ func (s *Store) GetSystemMetrics(ctx context.Context) (*domain.SystemMetrics, er
 			domain.TaskStatusSucceeded:  0,
 			domain.TaskStatusFailed:     0,
 			domain.TaskStatusDeadLetter: 0,
+			domain.TaskStateCancelled:   0,
 		},
 	}
 
@@ -449,6 +452,8 @@ func getRunWithQueries(ctx context.Context, q queryable, runID uuid.UUID) (*doma
 			summary.Failed++
 		case domain.TaskStatusDeadLetter:
 			summary.DeadLetter++
+		case domain.TaskStateCancelled:
+			summary.Cancelled++
 		}
 		tasks = append(tasks, task)
 	}
@@ -556,9 +561,12 @@ func (s *Store) backoffMillis(attempt int32) int64 {
 }
 
 func evaluateAndUpdateRunStatusTx(ctx context.Context, tx pgx.Tx, runID uuid.UUID) error {
-	var lockedRunID uuid.UUID
-	if err := tx.QueryRow(ctx, `SELECT id FROM runs WHERE id = $1 FOR UPDATE`, runID).Scan(&lockedRunID); err != nil {
+	var runStatus string
+	if err := tx.QueryRow(ctx, `SELECT status FROM runs WHERE id = $1 FOR UPDATE`, runID).Scan(&runStatus); err != nil {
 		return fmt.Errorf("lock run %s for update: %w", runID, err)
+	}
+	if runStatus == domain.RunStatusCancelled {
+		return nil
 	}
 
 	var nonTerminalCount int64

@@ -135,6 +135,30 @@ func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, run)
 }
 
+func (s *Server) handleCancelRun(w http.ResponseWriter, r *http.Request) {
+	runID, err := uuid.Parse(r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_id", "invalid run UUID")
+		return
+	}
+
+	res, err := s.store.CancelRun(r.Context(), runID)
+	if err != nil {
+		switch {
+		case errors.Is(err, domain.ErrNotFound):
+			writeError(w, http.StatusNotFound, "not_found", "run not found")
+		case errors.Is(err, domain.ErrInvalidTransition):
+			writeError(w, http.StatusConflict, "invalid_transition", err.Error())
+		default:
+			s.logger.Error("cancel run failed", "run_id", runID, "error", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "failed to cancel run")
+		}
+		return
+	}
+
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (s *Server) handleReplayTask(w http.ResponseWriter, r *http.Request) {
 	taskID, err := uuid.Parse(r.PathValue("id"))
 	if err != nil {

@@ -2,62 +2,136 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 
+	"crucible/internal/domain"
+
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 type expiredTask struct {
 	id          uuid.UUID
-	runID       uuid.UUID
 	attempt     int32
 	maxAttempts int32
 }
 
-// ReapExpiredLeases finds up to batchSize running tasks whose leases have expired using FOR UPDATE SKIP LOCKED,
-// increments lease_epoch on every reaped task, locks affected parent runs in deterministic order BEFORE cascading descendants,
-// transitions retryable tasks to ready with exponential backoff (emitting pg_notify) or exhausted tasks to dead_letter,
-// and updates parent run status.
+// ReapExpiredLeases finds up to batchSize candidate expired running tasks without locking,
+// groups them by sorted unique run_ids, and per run locks the parent run with FOR UPDATE SKIP LOCKED
+// before re-checking and updating expired running tasks in ORDER BY id ASC FOR UPDATE.
 func (s *Store) ReapExpiredLeases(ctx context.Context, batchSize int) (int, error) {
 	if batchSize <= 0 {
 		batchSize = 100
 	}
 
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("begin reap expired leases tx: %w", err)
-	}
-	defer func() {
-		_ = tx.Rollback(ctx)
-	}()
-
-	rows, err := tx.Query(ctx, `
-		SELECT id, run_id, attempt, max_attempts
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, run_id
 		FROM tasks
 		WHERE state = 'running'
 		  AND lease_expires_at IS NOT NULL
 		  AND lease_expires_at <= NOW()
 		ORDER BY id ASC
 		LIMIT $1
-		FOR UPDATE SKIP LOCKED
 	`, batchSize)
 	if err != nil {
-		return 0, fmt.Errorf("query expired task leases: %w", err)
+		return 0, fmt.Errorf("query candidate expired task leases: %w", err)
+	}
+
+	candidatesByRun := make(map[uuid.UUID][]uuid.UUID)
+	runIDs := make([]uuid.UUID, 0)
+	for rows.Next() {
+		var taskID, runID uuid.UUID
+		if err := rows.Scan(&taskID, &runID); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("scan candidate expired task: %w", err)
+		}
+		if _, exists := candidatesByRun[runID]; !exists {
+			runIDs = append(runIDs, runID)
+		}
+		candidatesByRun[runID] = append(candidatesByRun[runID], taskID)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, fmt.Errorf("iterate candidate expired tasks: %w", err)
+	}
+	rows.Close()
+
+	if len(runIDs) == 0 {
+		return 0, nil
+	}
+
+	sort.Slice(runIDs, func(i, j int) bool {
+		return runIDs[i].String() < runIDs[j].String()
+	})
+
+	totalReaped := 0
+	for _, runID := range runIDs {
+		reaped, err := s.reapRunExpiredLeases(ctx, runID, candidatesByRun[runID])
+		if err != nil {
+			return totalReaped, err
+		}
+		totalReaped += reaped
+	}
+	return totalReaped, nil
+}
+
+func (s *Store) reapRunExpiredLeases(ctx context.Context, runID uuid.UUID, candidateTaskIDs []uuid.UUID) (int, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("begin reap run %s leases tx: %w", runID, err)
+	}
+	defer func() {
+		_ = tx.Rollback(ctx)
+	}()
+
+	// Lock parent run first with SKIP LOCKED so concurrent CancelRun / completion transactions
+	// never block or deadlock the reaper.
+	var runStatus string
+	err = tx.QueryRow(ctx, `
+		SELECT status
+		FROM runs
+		WHERE id = $1
+		FOR UPDATE SKIP LOCKED
+	`, runID).Scan(&runStatus)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("lock run %s for reap: %w", runID, err)
+	}
+	if runStatus == domain.RunStatusCancelled {
+		return 0, nil
+	}
+
+	rows, err := tx.Query(ctx, `
+		SELECT id, attempt, max_attempts
+		FROM tasks
+		WHERE run_id = $1
+		  AND id = ANY($2)
+		  AND state = 'running'
+		  AND lease_expires_at IS NOT NULL
+		  AND lease_expires_at <= NOW()
+		ORDER BY id ASC
+		FOR UPDATE
+	`, runID, candidateTaskIDs)
+	if err != nil {
+		return 0, fmt.Errorf("lock expired tasks for run %s: %w", runID, err)
 	}
 
 	expired := make([]expiredTask, 0)
 	for rows.Next() {
 		var et expiredTask
-		if err := rows.Scan(&et.id, &et.runID, &et.attempt, &et.maxAttempts); err != nil {
+		if err := rows.Scan(&et.id, &et.attempt, &et.maxAttempts); err != nil {
 			rows.Close()
-			return 0, fmt.Errorf("scan expired task: %w", err)
+			return 0, fmt.Errorf("scan expired task for run %s: %w", runID, err)
 		}
 		expired = append(expired, et)
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
-		return 0, fmt.Errorf("iterate expired tasks: %w", err)
+		return 0, fmt.Errorf("iterate expired tasks for run %s: %w", runID, err)
 	}
 	rows.Close()
 
@@ -66,11 +140,9 @@ func (s *Store) ReapExpiredLeases(ctx context.Context, batchSize int) (int, erro
 	}
 
 	deadLetterIDs := make([]uuid.UUID, 0)
-	runSet := make(map[uuid.UUID]struct{})
 	retriedCount := 0
 
 	for _, et := range expired {
-		runSet[et.runID] = struct{}{}
 		if et.attempt < et.maxAttempts {
 			backoffMs := s.backoffMillis(et.attempt)
 			if _, err := tx.Exec(ctx, `
@@ -105,37 +177,14 @@ func (s *Store) ReapExpiredLeases(ctx context.Context, batchSize int) (int, erro
 		}
 	}
 
-	runIDs := make([]uuid.UUID, 0, len(runSet))
-	for runID := range runSet {
-		runIDs = append(runIDs, runID)
-	}
-	sort.Slice(runIDs, func(i, j int) bool {
-		return runIDs[i].String() < runIDs[j].String()
-	})
-
-	// Lock affected parent run rows in deterministic order BEFORE cascading to pending descendants.
-	runLockRows, err := tx.Query(ctx, `
-		SELECT id
-		FROM runs
-		WHERE id = ANY($1)
-		ORDER BY id ASC
-		FOR UPDATE
-	`, runIDs)
-	if err != nil {
-		return 0, fmt.Errorf("lock affected runs for reap: %w", err)
-	}
-	runLockRows.Close()
-
 	if len(deadLetterIDs) > 0 {
 		if err := cascadeFailedDescendantsTx(ctx, tx, deadLetterIDs, "upstream task lease expired and dead-lettered"); err != nil {
 			return 0, err
 		}
 	}
 
-	for _, runID := range runIDs {
-		if err := evaluateAndUpdateRunStatusTx(ctx, tx, runID); err != nil {
-			return 0, err
-		}
+	if err := evaluateAndUpdateRunStatusTx(ctx, tx, runID); err != nil {
+		return 0, err
 	}
 
 	if retriedCount > 0 {
@@ -145,7 +194,7 @@ func (s *Store) ReapExpiredLeases(ctx context.Context, batchSize int) (int, erro
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return 0, fmt.Errorf("commit reap expired leases tx: %w", err)
+		return 0, fmt.Errorf("commit reap run %s leases tx: %w", runID, err)
 	}
 
 	return len(expired), nil

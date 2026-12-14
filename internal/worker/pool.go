@@ -21,6 +21,7 @@ import (
 	"crucible/internal/sandbox"
 	"crucible/internal/store"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -32,6 +33,10 @@ type Pool struct {
 	allowedRuntimes []domain.Runtime
 	logger          *slog.Logger
 	hostname        string
+
+	activeMu        sync.Mutex
+	activeTasks     map[uuid.UUID]map[uuid.UUID]context.CancelFunc
+	recentCancelled map[uuid.UUID]time.Time
 }
 
 // NewPool constructs a validated worker Pool for the configured runtimes.
@@ -68,6 +73,8 @@ func NewPool(
 		allowedRuntimes: allowed,
 		logger:          logger,
 		hostname:        hostname,
+		activeTasks:     make(map[uuid.UUID]map[uuid.UUID]context.CancelFunc),
+		recentCancelled: make(map[uuid.UUID]time.Time),
 	}, nil
 }
 
@@ -196,6 +203,35 @@ func (p *Pool) workerLoop(ctx, drainCtx context.Context, slotID int, wakeCh <-ch
 }
 
 func (p *Pool) executeTask(drainCtx context.Context, slotID int, task *domain.Task) {
+	execCtx, rawCancel := context.WithCancel(drainCtx)
+	defer rawCancel()
+
+	var leaseLost atomic.Bool
+	var runCancelled atomic.Bool
+
+	cancelExecution := func() {
+		runCancelled.Store(true)
+		rawCancel()
+	}
+
+	if !p.registerActiveTask(task.RunID, task.ID, cancelExecution) {
+		p.logger.Info("skipping task for recently cancelled run",
+			"run_id", task.RunID, "task_id", task.ID, "lease_epoch", task.LeaseEpoch)
+		return
+	}
+	defer p.unregisterActiveTask(task.RunID, task.ID)
+
+	// Reconcile the tiny window between ClaimNextTask commit and registerActiveTask:
+	// if CancelRun committed before activeTasks registration, abort before preparing inputs or spawning containers.
+	checkCtx, checkCancel := context.WithTimeout(execCtx, 3*time.Second)
+	leaseActive, checkErr := p.store.IsTaskLeaseActive(checkCtx, task.ID, p.cfg.WorkerID, task.LeaseEpoch)
+	checkCancel()
+	if checkErr == nil && !leaseActive {
+		p.logger.Info("task lease no longer active or run cancelled before start; aborting",
+			"run_id", task.RunID, "task_id", task.ID, "lease_epoch", task.LeaseEpoch)
+		return
+	}
+
 	rt, ok := p.runtimes[task.Runtime]
 	if !ok {
 		termCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -206,8 +242,13 @@ func (p *Pool) executeTask(drainCtx context.Context, slotID int, task *domain.Ta
 		return
 	}
 
-	extraEnv, provLog, prepErr := p.prepareTaskArtifactInputs(drainCtx, task)
+	extraEnv, provLog, prepErr := p.prepareTaskArtifactInputs(execCtx, task)
 	if prepErr != nil {
+		if runCancelled.Load() || leaseLost.Load() {
+			p.logger.Info("execution preempted during input preparation; skipping failed state write",
+				"run_id", task.RunID, "task_id", task.ID)
+			return
+		}
 		termCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_, _ = p.store.AppendLogChunk(termCtx, task.ID, p.cfg.WorkerID, task.LeaseEpoch, task.Attempt,
@@ -220,12 +261,12 @@ func (p *Pool) executeTask(drainCtx context.Context, slotID int, task *domain.Ta
 	}
 
 	if provLog != "" {
-		logCtx, logCancel := context.WithTimeout(drainCtx, 5*time.Second)
+		logCtx, logCancel := context.WithTimeout(execCtx, 5*time.Second)
 		_, logErr := p.store.AppendLogChunk(logCtx, task.ID, p.cfg.WorkerID, task.LeaseEpoch, task.Attempt,
 			domain.LogStreamSystem, provLog)
 		logCancel()
-		if errors.Is(logErr, domain.ErrLeaseLost) {
-			p.logger.Warn("lease lost before sandbox start; aborting task",
+		if errors.Is(logErr, domain.ErrLeaseLost) || runCancelled.Load() {
+			p.logger.Warn("lease lost or run cancelled before sandbox start; aborting task",
 				"task_id", task.ID, "lease_epoch", task.LeaseEpoch)
 			return
 		}
@@ -233,11 +274,6 @@ func (p *Pool) executeTask(drainCtx context.Context, slotID int, task *domain.Ta
 			p.logger.Warn("failed to append provenance system log", "task_id", task.ID, "error", logErr)
 		}
 	}
-
-	execCtx, execCancel := context.WithCancel(drainCtx)
-	defer execCancel()
-
-	var leaseLost atomic.Bool
 
 	sink := sandbox.NewBoundedLogSink(
 		p.cfg.MaxLogBytesPerAttempt,
@@ -249,7 +285,7 @@ func (p *Pool) executeTask(drainCtx context.Context, slotID int, task *domain.Ta
 		},
 		sandbox.WithOnLeaseLost(func() {
 			leaseLost.Store(true)
-			execCancel()
+			rawCancel()
 		}),
 	)
 
@@ -258,7 +294,7 @@ func (p *Pool) executeTask(drainCtx context.Context, slotID int, task *domain.Ta
 	hbWG.Add(1)
 	go func() {
 		defer hbWG.Done()
-		p.taskHeartbeatLoop(hbCtx, task, &leaseLost, execCancel)
+		p.taskHeartbeatLoop(hbCtx, task, &leaseLost, rawCancel)
 	}()
 
 	res, execErr := rt.Execute(execCtx, *task, extraEnv, sink)
@@ -276,6 +312,11 @@ func (p *Pool) executeTask(drainCtx context.Context, slotID int, task *domain.Ta
 	}
 	flushCancel()
 
+	if runCancelled.Load() {
+		p.logger.Info("run cancelled during execution; skipping terminal state write",
+			"run_id", task.RunID, "task_id", task.ID, "lease_epoch", task.LeaseEpoch)
+		return
+	}
 	if leaseLost.Load() {
 		p.logger.Warn("lease lost during execution; skipping terminal state write",
 			"task_id", task.ID, "lease_epoch", task.LeaseEpoch)
@@ -445,19 +486,115 @@ func (p *Pool) runListenConnection(ctx context.Context, triggerWake func(), atte
 
 	listenCtx, listenCancel := context.WithTimeout(ctx, 5*time.Second)
 	_, err = conn.Exec(listenCtx, `LISTEN crucible_tasks`)
+	if err == nil {
+		_, err = conn.Exec(listenCtx, `LISTEN crucible_cancel`)
+	}
 	listenCancel()
 	if err != nil {
-		return fmt.Errorf("execute LISTEN crucible_tasks: %w", err)
+		return fmt.Errorf("execute LISTEN statements: %w", err)
 	}
 
 	*attempt = 0
+	p.reconcileActiveCancelledRuns(ctx)
 	triggerWake()
 
 	for {
-		if _, err := conn.WaitForNotification(ctx); err != nil {
+		notif, err := conn.WaitForNotification(ctx)
+		if err != nil {
 			return err
 		}
-		triggerWake()
+		switch notif.Channel {
+		case "crucible_cancel":
+			runID, parseErr := uuid.Parse(strings.TrimSpace(notif.Payload))
+			if parseErr != nil {
+				p.logger.Warn("ignoring invalid crucible_cancel notification payload",
+					"payload", notif.Payload, "error", parseErr)
+				continue
+			}
+			p.cancelRunExecutions(runID)
+		case "crucible_tasks":
+			triggerWake()
+		default:
+			triggerWake()
+		}
+	}
+}
+
+func (p *Pool) registerActiveTask(runID, taskID uuid.UUID, cancelFn context.CancelFunc) bool {
+	p.activeMu.Lock()
+	defer p.activeMu.Unlock()
+
+	if ts, ok := p.recentCancelled[runID]; ok {
+		if time.Since(ts) < 2*time.Minute {
+			return false
+		}
+		delete(p.recentCancelled, runID)
+	}
+
+	if p.activeTasks[runID] == nil {
+		p.activeTasks[runID] = make(map[uuid.UUID]context.CancelFunc)
+	}
+	p.activeTasks[runID][taskID] = cancelFn
+	return true
+}
+
+func (p *Pool) unregisterActiveTask(runID, taskID uuid.UUID) {
+	p.activeMu.Lock()
+	defer p.activeMu.Unlock()
+
+	tasksForRun := p.activeTasks[runID]
+	if tasksForRun == nil {
+		return
+	}
+	delete(tasksForRun, taskID)
+	if len(tasksForRun) == 0 {
+		delete(p.activeTasks, runID)
+	}
+}
+
+func (p *Pool) cancelRunExecutions(runID uuid.UUID) {
+	p.activeMu.Lock()
+	now := time.Now()
+	p.recentCancelled[runID] = now
+	if len(p.recentCancelled) > 128 {
+		for id, ts := range p.recentCancelled {
+			if now.Sub(ts) > 2*time.Minute {
+				delete(p.recentCancelled, id)
+			}
+		}
+	}
+
+	tasksForRun := p.activeTasks[runID]
+	cancels := make([]context.CancelFunc, 0, len(tasksForRun))
+	for _, fn := range tasksForRun {
+		cancels = append(cancels, fn)
+	}
+	p.activeMu.Unlock()
+
+	for _, fn := range cancels {
+		fn()
+	}
+}
+
+func (p *Pool) reconcileActiveCancelledRuns(ctx context.Context) {
+	p.activeMu.Lock()
+	runIDs := make([]uuid.UUID, 0, len(p.activeTasks))
+	for runID := range p.activeTasks {
+		runIDs = append(runIDs, runID)
+	}
+	p.activeMu.Unlock()
+
+	if len(runIDs) == 0 {
+		return
+	}
+
+	checkCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	for _, runID := range runIDs {
+		run, err := p.store.GetRun(checkCtx, runID)
+		if err == nil && run.Status == domain.RunStatusCancelled {
+			p.cancelRunExecutions(runID)
+		}
 	}
 }
 

@@ -19,6 +19,7 @@
       <div class="metric-pill"><span class="metric-label">Running</span><span class="metric-val" id="m-runs-running">0</span></div>
       <div class="metric-pill"><span class="metric-label">Succeeded</span><span class="metric-val ok" id="m-runs-succeeded">0</span></div>
       <div class="metric-pill"><span class="metric-label">Failed</span><span class="metric-val err" id="m-runs-failed">0</span></div>
+      <div class="metric-pill"><span class="metric-label">Cancelled</span><span class="metric-val cancelled" id="m-runs-cancelled">0</span></div>
       <div class="metric-pill"><span class="metric-label">Tasks Running</span><span class="metric-val" id="m-tasks-running">0</span></div>
       <div class="metric-pill"><span class="metric-label">Workers</span><span class="metric-val ok" id="m-workers">0</span></div>
       <div class="metric-pill"><span class="metric-label">Reaped Leases</span><span class="metric-val warn" id="m-reaped">0</span></div>
@@ -41,6 +42,7 @@
             <button class="btn btn-ghost" data-preset="eval">Python Eval DAG</button>
             <button class="btn btn-ghost" data-preset="adversarial">Adversarial Suite</button>
             <button class="btn btn-ghost" data-preset="dlq">DLQ Replay Demo</button>
+            <button class="btn btn-ghost" data-preset="cancel">Cancel Demo (15s)</button>
           </div>
         </div>
         <div class="composer">
@@ -62,6 +64,7 @@
             <option value="running">Running</option>
             <option value="succeeded">Succeeded</option>
             <option value="failed">Failed</option>
+            <option value="cancelled">Cancelled</option>
           </select>
         </div>
         <div id="runs-list" class="runs-list">
@@ -77,7 +80,10 @@
             <h2 id="selected-run-title">Select a Run</h2>
             <p class="muted small" id="selected-run-meta">Click a run on the left or launch a preset to inspect its live DAG.</p>
           </div>
-          <div id="selected-run-badge"></div>
+          <div class="run-header-actions">
+            <button id="cancel-run-btn" class="btn btn-cancel hidden">[ Cancel Run ]</button>
+            <div id="selected-run-badge"></div>
+          </div>
         </div>
         <div class="dag-viewport" id="dag-viewport">
           <svg id="dag-svg" class="dag-svg"></svg>

@@ -25,30 +25,45 @@ func (s *Store) ReplayDeadLetterTask(ctx context.Context, taskID uuid.UUID) (*do
 	}()
 
 	var runID uuid.UUID
+	err = tx.QueryRow(ctx, `SELECT run_id FROM tasks WHERE id = $1`, taskID).Scan(&runID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, domain.ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("lookup run_id for task %s: %w", taskID, err)
+	}
+
+	// Acquire parent run lock BEFORE locking tasks so strict global runs -> tasks order holds.
+	var runStatus string
+	err = tx.QueryRow(ctx, `SELECT status FROM runs WHERE id = $1 FOR UPDATE`, runID).Scan(&runStatus)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, domain.ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("lock parent run %s for replay: %w", runID, err)
+	}
+	if runStatus == domain.RunStatusCancelled {
+		return nil, fmt.Errorf("%w: cannot replay task %s in cancelled run %s",
+			domain.ErrInvalidTransition, taskID, runID)
+	}
+
 	var state string
 	var attempt, maxAttempts int32
 	err = tx.QueryRow(ctx, `
-		SELECT run_id, state, attempt, max_attempts
+		SELECT state, attempt, max_attempts
 		FROM tasks
 		WHERE id = $1
 		FOR UPDATE
-	`, taskID).Scan(&runID, &state, &attempt, &maxAttempts)
+	`, taskID).Scan(&state, &attempt, &maxAttempts)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.ErrNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("lock dead-letter task %s: %w", taskID, err)
 	}
-
 	if state != domain.TaskStatusDeadLetter {
 		return nil, fmt.Errorf("%w: task %s is in state %q, expected %q",
 			domain.ErrInvalidTransition, taskID, state, domain.TaskStatusDeadLetter)
-	}
-
-	// Acquire parent run lock BEFORE locking failed descendants so global lock order holds.
-	var lockedRunID uuid.UUID
-	if err := tx.QueryRow(ctx, `SELECT id FROM runs WHERE id = $1 FOR UPDATE`, runID).Scan(&lockedRunID); err != nil {
-		return nil, fmt.Errorf("lock parent run %s for replay: %w", runID, err)
 	}
 
 	newMaxAttempts := maxAttempts

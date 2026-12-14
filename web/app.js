@@ -174,6 +174,66 @@ const PRESETS = {
         max_attempts: 1
       }
     ]
+  },
+  cancel: {
+    name: "cancel-demo-pipeline",
+    tasks: [
+      {
+        key: "slow_stage_a",
+        name: "Slow Stage A (15s)",
+        runtime: "docker",
+        image: "python:3.12-alpine",
+        command: [
+          "python3",
+          "-u",
+          "-c",
+          "import time\nfor i in range(1, 16):\n  print(f'[stage_a] progress tick {i}/15', flush=True)\n  time.sleep(1)\nprint('__CRUCIBLE_ARTIFACT__={\"stage\":\"a\",\"ticks\":15}')"
+        ],
+        cpu_millicores: 250,
+        memory_mb: 64,
+        pids_limit: 16,
+        timeout_seconds: 30,
+        max_attempts: 1,
+        network_disabled: true
+      },
+      {
+        key: "slow_stage_b",
+        name: "Slow Stage B (10s)",
+        runtime: "docker",
+        image: "python:3.12-alpine",
+        depends_on: ["slow_stage_a"],
+        command: [
+          "python3",
+          "-u",
+          "-c",
+          "import time\nfor i in range(1, 11):\n  print(f'[stage_b] step {i}/10', flush=True)\n  time.sleep(1)\nprint('__CRUCIBLE_ARTIFACT__={\"stage\":\"b\",\"steps\":10}')"
+        ],
+        cpu_millicores: 250,
+        memory_mb: 64,
+        pids_limit: 16,
+        timeout_seconds: 25,
+        max_attempts: 1,
+        network_disabled: true
+      },
+      {
+        key: "final_summary",
+        name: "Final Summary",
+        runtime: "docker",
+        image: "python:3.12-alpine",
+        depends_on: ["slow_stage_b"],
+        command: [
+          "python3",
+          "-c",
+          "print('[summary] pipeline complete')"
+        ],
+        cpu_millicores: 250,
+        memory_mb: 64,
+        pids_limit: 16,
+        timeout_seconds: 15,
+        max_attempts: 1,
+        network_disabled: true
+      }
+    ]
   }
 };
 
@@ -194,6 +254,7 @@ const artifactMetaEl = document.getElementById("artifact-meta");
 const artifactHashBadgeEl = document.getElementById("artifact-hash-badge");
 const artifactProvenanceEl = document.getElementById("artifact-provenance");
 const artifactPayloadEl = document.getElementById("artifact-payload");
+const cancelRunBtnEl = document.getElementById("cancel-run-btn");
 
 function setPreset(key) {
   dagTextarea.value = JSON.stringify(PRESETS[key], null, 2);
@@ -283,6 +344,20 @@ async function replayTask(taskId) {
   }
 }
 
+async function cancelSelectedRun() {
+  if (!selectedRunId) return;
+  try {
+    const { data } = await apiFetch(`/v1/runs/${selectedRunId}/cancel`, { method: "POST" });
+    const note = data.already_cancelled
+      ? `Run ${data.run_id} was already cancelled`
+      : `Cancelled run ${data.run_id} (${data.cancelled_tasks} task${data.cancelled_tasks === 1 ? "" : "s"} cancelled)`;
+    showFeedback(true, note);
+    await Promise.all([refreshMetricsAndWorkers(), refreshRuns(), refreshSelectedRun()]);
+  } catch (e) {
+    showFeedback(false, "Cancel failed: " + e.message);
+  }
+}
+
 async function refreshMetricsAndWorkers() {
   try {
     const [{ data: m }, { data: wData }] = await Promise.all([
@@ -293,6 +368,7 @@ async function refreshMetricsAndWorkers() {
     document.getElementById("m-runs-running").textContent = (m.runs_by_status?.running || 0) + (m.runs_by_status?.pending || 0);
     document.getElementById("m-runs-succeeded").textContent = m.runs_by_status?.succeeded || 0;
     document.getElementById("m-runs-failed").textContent = m.runs_by_status?.failed || 0;
+    document.getElementById("m-runs-cancelled").textContent = m.runs_by_status?.cancelled || 0;
     document.getElementById("m-tasks-running").textContent = m.tasks_by_state?.running || 0;
     document.getElementById("m-workers").textContent = m.active_workers || 0;
     document.getElementById("m-reaped").textContent = m.reaped_leases_total || 0;
@@ -329,8 +405,9 @@ async function refreshRuns() {
     }
 
     runsListEl.innerHTML = runs.map((r) => {
-      const sum = r.task_summary || { total: 0, succeeded: 0, failed: 0, dead_letter: 0 };
+      const sum = r.task_summary || { total: 0, succeeded: 0, failed: 0, dead_letter: 0, cancelled: 0 };
       const activeClass = r.id === selectedRunId ? "active" : "";
+      const cancPart = sum.cancelled ? ` · ${sum.cancelled} canc` : "";
       return `
         <div class="run-card ${activeClass}" data-run-id="${r.id}">
           <div class="run-card-top">
@@ -339,7 +416,7 @@ async function refreshRuns() {
           </div>
           <div class="run-card-meta">
             <span>${escapeHtml(r.id.slice(0, 8))}</span>
-            <span>${sum.succeeded}/${sum.total} ok · ${sum.dead_letter} dlq</span>
+            <span>${sum.succeeded}/${sum.total} ok · ${sum.dead_letter} dlq${cancPart}</span>
           </div>
         </div>
       `;
@@ -370,6 +447,7 @@ async function refreshSelectedRun() {
       `ID: ${run.id} · Tasks: ${(run.tasks || []).length} · Edges: ${(run.edges || []).length} · Artifacts: ${(run.artifacts || []).length}`;
     document.getElementById("selected-run-badge").innerHTML =
       `<span class="badge badge-${escapeHtml(run.status)}">${escapeHtml(run.status)}</span>`;
+    cancelRunBtnEl.classList.toggle("hidden", run.status !== "running");
 
     renderDAG(run);
     if (selectedTaskId) {
@@ -640,6 +718,7 @@ document.querySelectorAll("[data-preset]").forEach((btn) => {
   btn.addEventListener("click", () => setPreset(btn.dataset.preset));
 });
 document.getElementById("submit-run-btn").addEventListener("click", submitRun);
+cancelRunBtnEl.addEventListener("click", cancelSelectedRun);
 statusFilterEl.addEventListener("change", refreshRuns);
 document.getElementById("clear-logs-btn").addEventListener("click", () => {
   logTerminalEl.innerHTML = "";

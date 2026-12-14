@@ -44,6 +44,7 @@ const (
 	TaskStatusSucceeded  = "succeeded"
 	TaskStatusFailed     = "failed"
 	TaskStatusDeadLetter = "dead_letter"
+	TaskStateCancelled   = "cancelled"
 )
 
 // Worker status constants.
@@ -82,6 +83,14 @@ type RunTaskSummary struct {
 	Succeeded  int `json:"succeeded"`
 	Failed     int `json:"failed"`
 	DeadLetter int `json:"dead_letter"`
+	Cancelled  int `json:"cancelled"`
+}
+
+// CancelRunResult summarizes the outcome of cancelling a Run.
+type CancelRunResult struct {
+	RunID            uuid.UUID `json:"run_id"`
+	CancelledTasks   int       `json:"cancelled_tasks"`
+	AlreadyCancelled bool      `json:"already_cancelled"`
 }
 
 // Run represents a DAG execution run.

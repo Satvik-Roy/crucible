@@ -138,6 +138,48 @@ async function main() {
     }, { timeout: 30000 });
     console.log("   Verified Replay DLQ incremented lease_epoch & max_attempts/attempt cleanly");
 
+    // 5. 1-click Cancel Demo (15s) -> wait until running -> click [ Cancel Run ] -> verify CANCELLED cleanly.
+    await page.locator('[data-preset="cancel"]').click();
+    await page.locator("#submit-run-btn").click();
+    await page.waitForSelector("#submit-feedback.ok", { timeout: 10000 });
+
+    await page.waitForFunction(() => {
+      const badge = document.getElementById("selected-run-badge")?.textContent || "";
+      const cancelBtn = document.getElementById("cancel-run-btn");
+      const stageA = Array.from(document.querySelectorAll(".dag-node-card")).find((n) =>
+        n.textContent.includes("slow_stage_a")
+      );
+      return (
+        badge.includes("running") &&
+        cancelBtn &&
+        !cancelBtn.classList.contains("hidden") &&
+        stageA?.classList.contains("state-running")
+      );
+    }, { timeout: 20000 });
+    console.log("5. Cancel Demo running; [ Cancel Run ] button visible");
+
+    await page.locator(".dag-node-card", { hasText: "slow_stage_a" }).click();
+    await page.waitForFunction(() => {
+      const logs = document.getElementById("log-terminal")?.textContent || "";
+      return logs.includes("[stage_a] progress tick 1/15");
+    }, { timeout: 15000 });
+
+    await page.locator("#cancel-run-btn").click();
+
+    await page.waitForFunction(() => {
+      const badge = document.getElementById("selected-run-badge")?.textContent || "";
+      const cancelBtn = document.getElementById("cancel-run-btn");
+      const cancelledCards = document.querySelectorAll(".dag-node-card.state-cancelled").length;
+      const sseStatus = document.getElementById("sse-status")?.textContent || "";
+      return (
+        badge.includes("cancelled") &&
+        cancelBtn?.classList.contains("hidden") &&
+        cancelledCards === 3 &&
+        sseStatus.includes("cancelled")
+      );
+    }, { timeout: 15000 });
+    console.log("   Verified live run cancellation -> CANCELLED (3/3 DAG nodes, SSE done, button hidden)");
+
     assert.equal(pageErrors.length, 0, `Unexpected pageerror(s): ${pageErrors.join("; ")}`);
     assert.equal(consoleErrors.length, 0, `Unexpected console error(s): ${consoleErrors.join("; ")}`);
     console.log("ALL PLAYWRIGHT E2E CHECKS PASSED WITH 0 PAGE/CONSOLE ERRORS!");
