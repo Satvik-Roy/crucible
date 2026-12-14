@@ -1,65 +1,85 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="charcoal">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Crucible — Distributed Sandboxed AI Eval &amp; DAG Engine</title>
+  <title>Crucible — SYS-01 Distributed Sandboxed DAG Console</title>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <div class="brand-mark">C</div>
-      <div>
-        <h1>CRUCIBLE</h1>
-        <p class="subtitle">Distributed Sandboxed AI Eval &amp; DAG Execution Console</p>
+  <header class="masthead">
+    <div class="masthead-left">
+      <div class="brand-reticle" aria-hidden="true">
+        <svg viewBox="0 0 32 32" width="28" height="28" fill="none">
+          <rect x="2" y="2" width="28" height="28" stroke="currentColor" stroke-width="1.5"/>
+          <polygon points="16,6 26,16 16,26 6,16" stroke="currentColor" stroke-width="1.5"/>
+          <rect x="14" y="14" width="4" height="4" fill="currentColor"/>
+        </svg>
+      </div>
+      <div class="brand-copy">
+        <div class="spec-kicker">SYS-01 // CRUCIBLE</div>
+        <h1>Crucible</h1>
+        <p class="subtitle">Fenced DAG Orchestration &amp; Container Isolation Console</p>
       </div>
     </div>
-    <div class="metrics-bar" id="metrics-bar">
-      <div class="metric-pill"><span class="metric-label">Running</span><span class="metric-val" id="m-runs-running">0</span></div>
-      <div class="metric-pill"><span class="metric-label">Succeeded</span><span class="metric-val ok" id="m-runs-succeeded">0</span></div>
-      <div class="metric-pill"><span class="metric-label">Failed</span><span class="metric-val err" id="m-runs-failed">0</span></div>
-      <div class="metric-pill"><span class="metric-label">Cancelled</span><span class="metric-val cancelled" id="m-runs-cancelled">0</span></div>
-      <div class="metric-pill"><span class="metric-label">Tasks Running</span><span class="metric-val" id="m-tasks-running">0</span></div>
-      <div class="metric-pill"><span class="metric-label">Workers</span><span class="metric-val ok" id="m-workers">0</span></div>
-      <div class="metric-pill"><span class="metric-label">Reaped Leases</span><span class="metric-val warn" id="m-reaped">0</span></div>
+
+    <div class="telemetry-strip" id="metrics-bar">
+      <div class="tele-cell"><span class="tele-label">Running</span><span class="tele-val" id="m-runs-running">0</span></div>
+      <div class="tele-cell"><span class="tele-label">Succeeded</span><span class="tele-val ok" id="m-runs-succeeded">0</span></div>
+      <div class="tele-cell"><span class="tele-label">Failed</span><span class="tele-val err" id="m-runs-failed">0</span></div>
+      <div class="tele-cell"><span class="tele-label">Cancelled</span><span class="tele-val warn" id="m-runs-cancelled">0</span></div>
+      <div class="tele-cell"><span class="tele-label">Active Tasks</span><span class="tele-val accent" id="m-tasks-running">0</span></div>
+      <div class="tele-cell"><span class="tele-label">Workers</span><span class="tele-val ok" id="m-workers">0</span></div>
+      <div class="tele-cell"><span class="tele-label">Reaped Leases</span><span class="tele-val warn" id="m-reaped">0</span></div>
+    </div>
+
+    <div class="masthead-actions">
+      <button id="cmd-palette-btn" class="btn btn-blueprint" type="button" title="Open Command Palette (Ctrl+K / Cmd+K)">⌘K / CTRL+K</button>
+      <button id="theme-toggle-btn" class="btn btn-blueprint" type="button" title="Toggle Charcoal / Warm Paper Theme">[THEME: CHARCOAL | WARM PAPER]</button>
     </div>
   </header>
 
   <section class="fleet-strip">
-    <span class="strip-title">Active Worker Fleet</span>
+    <span class="strip-kicker">ACTIVE WORKER FLEET //</span>
     <div id="worker-fleet" class="fleet-list">
-      <span class="muted">Loading workers...</span>
+      <span class="muted">Polling worker heartbeats...</span>
     </div>
   </section>
 
-  <main class="layout">
-    <aside class="left-col">
-      <section class="panel">
-        <div class="panel-header">
-          <h2>Launch DAG Run</h2>
-          <div class="presets">
-            <button class="btn btn-ghost" data-preset="eval">Python Eval DAG</button>
-            <button class="btn btn-ghost" data-preset="adversarial">Adversarial Suite</button>
-            <button class="btn btn-ghost" data-preset="dlq">DLQ Replay Demo</button>
-            <button class="btn btn-ghost" data-preset="cancel">Cancel Demo (15s)</button>
-            <button class="btn btn-ghost" data-preset="chaos">Chaos Failover (8s)</button>
+  <main class="workspace">
+    <aside class="sidebar">
+      <section class="panel composer-panel">
+        <div class="panel-head">
+          <div>
+            <span class="panel-index">01</span>
+            <h2>Launch DAG Spec</h2>
           </div>
+          <span class="spec-tag">JSON // POST /v1/runs</span>
+        </div>
+        <div class="presets">
+          <button class="btn btn-preset" type="button" data-preset="eval">Python Eval DAG</button>
+          <button class="btn btn-preset" type="button" data-preset="adversarial">Adversarial Suite</button>
+          <button class="btn btn-preset" type="button" data-preset="dlq">DLQ Replay Demo</button>
+          <button class="btn btn-preset" type="button" data-preset="cancel">Cancel Demo (15s)</button>
+          <button class="btn btn-preset" type="button" data-preset="chaos">Chaos Failover (8s)</button>
         </div>
         <div class="composer">
           <div class="composer-row">
             <input id="idempotency-key" type="text" placeholder="Optional Idempotency-Key">
-            <button id="submit-run-btn" class="btn btn-primary">Submit Run</button>
+            <button id="submit-run-btn" class="btn btn-primary" type="button">Submit Run</button>
           </div>
-          <textarea id="dag-json" spellcheck="false"></textarea>
-          <div id="submit-feedback" class="feedback hidden"></div>
+          <textarea id="dag-json" spellcheck="false" aria-label="DAG JSON payload"></textarea>
+          <div id="submit-feedback" class="feedback hidden" role="status"></div>
         </div>
       </section>
 
       <section class="panel runs-panel">
-        <div class="panel-header">
-          <h2>Recent Runs</h2>
-          <select id="status-filter">
+        <div class="panel-head">
+          <div>
+            <span class="panel-index">02</span>
+            <h2>Execution Runs</h2>
+          </div>
+          <select id="status-filter" aria-label="Filter runs by status">
             <option value="">All Statuses</option>
             <option value="pending">Pending</option>
             <option value="running">Running</option>
@@ -69,59 +89,109 @@
           </select>
         </div>
         <div id="runs-list" class="runs-list">
-          <div class="muted">No runs yet.</div>
+          <div class="muted">No runs recorded.</div>
         </div>
       </section>
     </aside>
 
-    <section class="right-col">
+    <section class="canvas-col">
       <section class="panel dag-panel">
-        <div class="panel-header">
-          <div>
-            <h2 id="selected-run-title">Select a Run</h2>
-            <p class="muted small" id="selected-run-meta">Click a run on the left or launch a preset to inspect its live DAG.</p>
+        <div class="panel-head">
+          <div class="run-title-block">
+            <div class="run-heading-row">
+              <span class="panel-index">03</span>
+              <h2 id="selected-run-title">Select a Run</h2>
+            </div>
+            <p class="run-meta-line" id="selected-run-meta">Select an execution run or submit a blueprint preset to inspect live DAG topology.</p>
           </div>
           <div class="run-header-actions">
-            <button id="cancel-run-btn" class="btn btn-cancel hidden">[ Cancel Run ]</button>
+            <button id="cancel-run-btn" class="btn btn-cancel hidden" type="button">[ Cancel Run ]</button>
             <div id="selected-run-badge"></div>
           </div>
         </div>
-        <div class="dag-viewport" id="dag-viewport">
+
+        <div class="dag-viewport blueprint-grid" id="dag-viewport">
+          <span class="reg-mark reg-tl">QUAD // DAG-TOPOLOGY</span>
+          <span class="reg-mark reg-tr">LOCK-ORDER // RUNS→TASKS→ARTIFACTS</span>
+          <span class="reg-mark reg-bl">FENCING // MONOTONIC EPOCH</span>
+          <span class="reg-mark reg-br">SCALE 1:1 // AUTO</span>
           <svg id="dag-svg" class="dag-svg"></svg>
         </div>
       </section>
 
-      <section class="panel log-panel">
-        <div class="panel-header">
-          <div class="log-title-group">
-            <h2>Live Task Logs (SSE)</h2>
-            <span id="selected-task-info" class="muted small">Click any DAG node to stream stdout / stderr / system logs</span>
+      <section class="panel gantt-panel" id="gantt-panel">
+        <div class="panel-head">
+          <div class="gantt-title-group">
+            <span class="panel-index">04</span>
+            <h2>Execution Waterfall (Postgres Timestamps)</h2>
+            <span id="gantt-span" class="spec-tag">SPAN: 0 ms</span>
           </div>
-          <div class="log-controls">
-            <span id="sse-status" class="badge badge-idle">idle</span>
-            <button id="clear-logs-btn" class="btn btn-ghost btn-xs">Clear</button>
+          <div class="gantt-legend">
+            <span class="legend-item"><span class="legend-swatch seg-queue"></span>Queue Wait</span>
+            <span class="legend-item"><span class="legend-swatch seg-boot"></span>Sandbox Boot</span>
+            <span class="legend-item"><span class="legend-swatch seg-exec"></span>Execution</span>
           </div>
         </div>
-        <div id="task-timing-bar" class="timing-bar hidden"></div>
-        <div id="task-diagnostic-banner" class="diag-banner hidden"></div>
-        <pre id="log-terminal" class="log-terminal"></pre>
+        <div id="gantt-chart" class="gantt-chart">
+          <div class="muted small">Run phase waterfall renders automatically when a run is selected.</div>
+        </div>
       </section>
 
-      <section class="panel artifact-panel" id="artifact-panel">
-        <div class="panel-header">
-          <div class="log-title-group">
-            <h2>Artifact Provenance</h2>
-            <span id="artifact-meta" class="muted small">Click any DAG node to inspect its SHA-256 artifact and consumed parent hashes</span>
+      <section class="panel inspector-panel" id="task-inspector">
+        <div class="panel-head">
+          <div class="inspector-title-group">
+            <span class="panel-index">05</span>
+            <h2>Task Inspector</h2>
+            <span id="selected-task-info" class="spec-tag">Click a DAG node or waterfall bar to inspect isolation, logs &amp; provenance</span>
           </div>
-          <span id="artifact-hash-badge" class="badge badge-idle">none</span>
+          <div class="inspector-controls">
+            <span id="sse-status" class="badge badge-idle">idle</span>
+            <button id="clear-logs-btn" class="btn btn-preset btn-xs" type="button">Clear Logs</button>
+          </div>
         </div>
-        <div id="artifact-provenance" class="artifact-provenance">
-          <div class="muted small">No task selected.</div>
+
+        <div id="task-diagnostic-banner" class="diag-banner hidden"></div>
+        <div id="task-timing-bar" class="timing-bar hidden"></div>
+        <div id="task-security-spec" class="security-spec-strip hidden"></div>
+
+        <div class="inspector-split">
+          <div class="inspector-pane">
+            <div class="subpane-head">
+              <h3>Live Task Logs (SSE)</h3>
+              <span class="spec-tag">256 KiB CAP // UTF-8 SANITIZED</span>
+            </div>
+            <pre id="log-terminal" class="log-terminal"></pre>
+          </div>
+
+          <div class="inspector-pane" id="artifact-panel">
+            <div class="subpane-head">
+              <div class="prov-head-left">
+                <h3>Artifact Provenance</h3>
+                <span id="artifact-hash-badge" class="badge badge-idle">none</span>
+              </div>
+              <button id="copy-artifact-btn" class="btn btn-preset btn-xs hidden" type="button">Copy JSON</button>
+            </div>
+            <div id="artifact-meta" class="artifact-meta-line">No task selected.</div>
+            <div id="artifact-provenance" class="artifact-provenance">
+              <div class="muted small">Direct parent artifact hashes &amp; epochs appear here.</div>
+            </div>
+            <pre id="artifact-payload" class="artifact-payload hidden"></pre>
+          </div>
         </div>
-        <pre id="artifact-payload" class="artifact-payload hidden"></pre>
       </section>
     </section>
   </main>
+
+  <div id="cmd-palette-backdrop" class="cmd-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="cmd-palette-title">
+    <div id="cmd-palette" class="cmd-palette">
+      <div class="cmd-head">
+        <span id="cmd-palette-title" class="spec-kicker">COMMAND PALETTE // ESC TO CLOSE</span>
+        <span class="spec-tag">↑↓ NAVIGATE · ↵ EXECUTE</span>
+      </div>
+      <input id="cmd-palette-input" type="text" placeholder="Filter actions, presets, runs, or workers..." autocomplete="off">
+      <div id="cmd-palette-list" class="cmd-list" role="listbox"></div>
+    </div>
+  </div>
 
   <script src="/app.js"></script>
 </body>

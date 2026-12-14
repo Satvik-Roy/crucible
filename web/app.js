@@ -221,11 +221,7 @@ const PRESETS = {
         runtime: "docker",
         image: "python:3.12-alpine",
         depends_on: ["slow_stage_b"],
-        command: [
-          "python3",
-          "-c",
-          "print('[summary] pipeline complete')"
-        ],
+        command: ["python3", "-c", "print('[summary] pipeline complete')"],
         cpu_millicores: 250,
         memory_mb: 64,
         pids_limit: 16,
@@ -302,6 +298,12 @@ let selectedRunId = null;
 let selectedTaskId = null;
 let activeEventSource = null;
 let latestSelectedRun = null;
+let latestRunsList = [];
+let latestWorkers = [];
+let chaosEnabled = false;
+let currentArtifactJson = "";
+let cmdFilteredActions = [];
+let cmdActiveIdx = 0;
 
 const dagTextarea = document.getElementById("dag-json");
 const idemInput = document.getElementById("idempotency-key");
@@ -309,15 +311,42 @@ const submitFeedback = document.getElementById("submit-feedback");
 const runsListEl = document.getElementById("runs-list");
 const statusFilterEl = document.getElementById("status-filter");
 const dagSvgEl = document.getElementById("dag-svg");
+const ganttChartEl = document.getElementById("gantt-chart");
+const ganttSpanEl = document.getElementById("gantt-span");
 const logTerminalEl = document.getElementById("log-terminal");
 const sseStatusEl = document.getElementById("sse-status");
 const artifactMetaEl = document.getElementById("artifact-meta");
 const artifactHashBadgeEl = document.getElementById("artifact-hash-badge");
 const artifactProvenanceEl = document.getElementById("artifact-provenance");
 const artifactPayloadEl = document.getElementById("artifact-payload");
+const copyArtifactBtnEl = document.getElementById("copy-artifact-btn");
 const cancelRunBtnEl = document.getElementById("cancel-run-btn");
 const taskTimingBarEl = document.getElementById("task-timing-bar");
+const taskSecuritySpecEl = document.getElementById("task-security-spec");
 const taskDiagnosticBannerEl = document.getElementById("task-diagnostic-banner");
+const themeToggleBtnEl = document.getElementById("theme-toggle-btn");
+const cmdPaletteBtnEl = document.getElementById("cmd-palette-btn");
+const cmdBackdropEl = document.getElementById("cmd-palette-backdrop");
+const cmdInputEl = document.getElementById("cmd-palette-input");
+const cmdListEl = document.getElementById("cmd-palette-list");
+
+function applyTheme(theme) {
+  const next = theme === "paper" ? "paper" : "charcoal";
+  document.documentElement.setAttribute("data-theme", next);
+  try {
+    localStorage.setItem("crucible-theme", next);
+  } catch {
+    // Ignore storage restriction.
+  }
+  themeToggleBtnEl.textContent = next === "paper"
+    ? "[THEME: WARM PAPER | CHARCOAL]"
+    : "[THEME: CHARCOAL | WARM PAPER]";
+}
+
+function toggleTheme() {
+  const cur = document.documentElement.getAttribute("data-theme") || "charcoal";
+  applyTheme(cur === "charcoal" ? "paper" : "charcoal");
+}
 
 function setPreset(key) {
   dagTextarea.value = JSON.stringify(PRESETS[key], null, 2);
@@ -336,11 +365,19 @@ function escapeHtml(str) {
     .replaceAll('"', "&quot;");
 }
 
+function parseIsoMs(iso) {
+  if (!iso) return null;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : null;
+}
+
 function clearArtifactPanel() {
-  artifactMetaEl.textContent = "Click any DAG node to inspect its SHA-256 artifact and consumed parent hashes";
+  currentArtifactJson = "";
+  copyArtifactBtnEl.classList.add("hidden");
+  artifactMetaEl.textContent = "No task selected.";
   artifactHashBadgeEl.textContent = "none";
   artifactHashBadgeEl.className = "badge badge-idle";
-  artifactProvenanceEl.innerHTML = '<div class="muted small">No task selected.</div>';
+  artifactProvenanceEl.innerHTML = '<div class="muted small">Direct parent artifact hashes &amp; epochs appear here.</div>';
   artifactPayloadEl.textContent = "";
   artifactPayloadEl.classList.add("hidden");
 }
@@ -348,6 +385,8 @@ function clearArtifactPanel() {
 function clearTaskInsights() {
   taskTimingBarEl.innerHTML = "";
   taskTimingBarEl.classList.add("hidden");
+  taskSecuritySpecEl.innerHTML = "";
+  taskSecuritySpecEl.classList.add("hidden");
   taskDiagnosticBannerEl.innerHTML = "";
   taskDiagnosticBannerEl.className = "diag-banner hidden";
 }
@@ -361,16 +400,32 @@ function renderTaskInsights(taskObj) {
   const tm = taskObj.timing;
   if (tm && (tm.queue_wait_ms !== undefined || tm.sandbox_boot_ms !== undefined || tm.execution_ms !== undefined || tm.total_ms !== undefined)) {
     const parts = [];
-    if (tm.queue_wait_ms !== undefined) parts.push(`<span class="timing-pill"><strong>Queue:</strong> ${tm.queue_wait_ms} ms</span>`);
-    if (tm.sandbox_boot_ms !== undefined) parts.push(`<span class="timing-pill"><strong>Boot:</strong> ${tm.sandbox_boot_ms} ms</span>`);
-    if (tm.execution_ms !== undefined) parts.push(`<span class="timing-pill"><strong>Exec:</strong> ${tm.execution_ms} ms</span>`);
-    if (tm.total_ms !== undefined) parts.push(`<span class="timing-pill"><strong>Total:</strong> ${tm.total_ms} ms</span>`);
+    if (tm.queue_wait_ms !== undefined) parts.push(`<span class="spec-pill"><strong>Queue:</strong> ${tm.queue_wait_ms} ms</span>`);
+    if (tm.sandbox_boot_ms !== undefined) parts.push(`<span class="spec-pill"><strong>Boot:</strong> ${tm.sandbox_boot_ms} ms</span>`);
+    if (tm.execution_ms !== undefined) parts.push(`<span class="spec-pill"><strong>Exec:</strong> ${tm.execution_ms} ms</span>`);
+    if (tm.total_ms !== undefined) parts.push(`<span class="spec-pill"><strong>Total:</strong> ${tm.total_ms} ms</span>`);
     taskTimingBarEl.innerHTML = parts.join("");
     taskTimingBarEl.classList.remove("hidden");
   } else {
     taskTimingBarEl.innerHTML = "";
     taskTimingBarEl.classList.add("hidden");
   }
+
+  const rtUpper = String(taskObj.runtime || "docker").toUpperCase();
+  const netSpec = taskObj.network_disabled ? "NONE" : "BRIDGE";
+  const rootfsSpec = taskObj.runtime === "docker" ? "READ-ONLY (/tmp 32m)" : "HOST-PGID";
+  const capSpec = taskObj.runtime === "docker" ? "ALL-DROPPED + NO-NEW-PRIVS" : "SET-PGID";
+  taskSecuritySpecEl.innerHTML = [
+    `<span class="spec-pill spec-pill-sec"><strong>RUNTIME:</strong> ${escapeHtml(rtUpper)}</span>`,
+    `<span class="spec-pill"><strong>IMG:</strong> ${escapeHtml(taskObj.image || "local")}</span>`,
+    `<span class="spec-pill"><strong>CPU:</strong> ${taskObj.cpu_millicores}m</span>`,
+    `<span class="spec-pill"><strong>RAM:</strong> ${taskObj.memory_mb} MiB (NO-SWAP)</span>`,
+    `<span class="spec-pill"><strong>PIDS:</strong> ${taskObj.pids_limit}</span>`,
+    `<span class="spec-pill ${taskObj.network_disabled ? "spec-pill-sec" : "spec-pill-warn"}"><strong>NET:</strong> ${netSpec}</span>`,
+    `<span class="spec-pill spec-pill-sec"><strong>ROOTFS:</strong> ${rootfsSpec}</span>`,
+    `<span class="spec-pill"><strong>CAPS:</strong> ${capSpec}</span>`
+  ].join("");
+  taskSecuritySpecEl.classList.remove("hidden");
 
   const diag = taskObj.diagnostic;
   if (diag) {
@@ -473,6 +528,32 @@ async function crashWorker(workerId) {
   }
 }
 
+function selectRun(runId) {
+  selectedRunId = runId;
+  selectedTaskId = null;
+  closeLogStream();
+  clearArtifactPanel();
+  clearTaskInsights();
+  refreshRuns();
+  refreshSelectedRun();
+}
+
+function selectTask(taskId, taskObj, run) {
+  if (!taskObj && run) {
+    taskObj = (run.tasks || []).find((t) => t.id === taskId);
+  }
+  if (selectedTaskId !== taskId) {
+    selectedTaskId = taskId;
+    if (run) {
+      renderDAG(run);
+      renderGanttWaterfall(run);
+    }
+    openLogStream(taskId, taskObj);
+  }
+  renderTaskInsights(taskObj);
+  refreshSelectedTaskArtifact(taskId, taskObj, latestSelectedRun || run);
+}
+
 async function refreshMetricsAndWorkers() {
   try {
     const [{ data: m }, { data: wData }] = await Promise.all([
@@ -480,6 +561,7 @@ async function refreshMetricsAndWorkers() {
       apiFetch("/v1/workers")
     ]);
 
+    chaosEnabled = Boolean(m.chaos_enabled);
     document.getElementById("m-runs-running").textContent = (m.runs_by_status?.running || 0) + (m.runs_by_status?.pending || 0);
     document.getElementById("m-runs-succeeded").textContent = m.runs_by_status?.succeeded || 0;
     document.getElementById("m-runs-failed").textContent = m.runs_by_status?.failed || 0;
@@ -489,13 +571,13 @@ async function refreshMetricsAndWorkers() {
     document.getElementById("m-reaped").textContent = m.reaped_leases_total || 0;
 
     const fleetEl = document.getElementById("worker-fleet");
-    const workers = wData.workers || [];
-    if (workers.length === 0) {
+    latestWorkers = wData.workers || [];
+    if (latestWorkers.length === 0) {
       fleetEl.innerHTML = '<span class="muted">No active workers connected.</span>';
     } else {
-      fleetEl.innerHTML = workers.map((w) => {
-        const crashBtn = m.chaos_enabled
-          ? `<button class="btn-crash" data-crash-worker="${escapeHtml(w.id)}" title="Simulate abrupt worker crash (ENABLE_CHAOS_API)">[Crash]</button>`
+      fleetEl.innerHTML = latestWorkers.map((w) => {
+        const crashBtn = chaosEnabled
+          ? `<button class="btn-crash" type="button" data-crash-worker="${escapeHtml(w.id)}" title="Simulate abrupt worker crash (ENABLE_CHAOS_API)">[⚡ CRASH]</button>`
           : "";
         return `<span class="worker-chip"><span class="dot"></span>${escapeHtml(w.id)} (${escapeHtml(w.runtime)} · c=${w.concurrency})${crashBtn}</span>`;
       }).join("");
@@ -515,6 +597,7 @@ async function refreshRuns() {
     if (status) qs.set("status", status);
     const { data } = await apiFetch("/v1/runs?" + qs.toString());
     const runs = data.runs || [];
+    latestRunsList = runs;
 
     if (!selectedRunId && runs.length > 0) {
       selectedRunId = runs[0].id;
@@ -544,15 +627,7 @@ async function refreshRuns() {
     }).join("");
 
     runsListEl.querySelectorAll(".run-card").forEach((card) => {
-      card.addEventListener("click", () => {
-        selectedRunId = card.dataset.runId;
-        selectedTaskId = null;
-        closeLogStream();
-        clearArtifactPanel();
-        clearTaskInsights();
-        refreshRuns();
-        refreshSelectedRun();
-      });
+      card.addEventListener("click", () => selectRun(card.dataset.runId));
     });
   } catch {
     // Ignore transient errors.
@@ -566,12 +641,14 @@ async function refreshSelectedRun() {
     latestSelectedRun = run;
     document.getElementById("selected-run-title").textContent = run.name;
     document.getElementById("selected-run-meta").textContent =
-      `ID: ${run.id} · Tasks: ${(run.tasks || []).length} · Edges: ${(run.edges || []).length} · Artifacts: ${(run.artifacts || []).length}`;
+      `ID: ${run.id} · TASKS: ${(run.tasks || []).length} · EDGES: ${(run.edges || []).length} · ARTIFACTS: ${(run.artifacts || []).length}`;
     document.getElementById("selected-run-badge").innerHTML =
       `<span class="badge badge-${escapeHtml(run.status)}">${escapeHtml(run.status)}</span>`;
     cancelRunBtnEl.classList.toggle("hidden", run.status !== "running");
 
     renderDAG(run);
+    renderGanttWaterfall(run);
+
     if (selectedTaskId) {
       const taskObj = (run.tasks || []).find((t) => t.id === selectedTaskId);
       if (taskObj) {
@@ -592,6 +669,8 @@ async function refreshSelectedTaskArtifact(taskId, taskObj, run) {
   const hasAnyArtifact = artifactsByTask.has(taskId) || parentIds.some((pid) => artifactsByTask.has(pid));
 
   if (!hasAnyArtifact) {
+    currentArtifactJson = "";
+    copyArtifactBtnEl.classList.add("hidden");
     artifactMetaEl.textContent = `${taskObj?.task_key || taskId} · no artifact committed`;
     artifactHashBadgeEl.textContent = "none";
     artifactHashBadgeEl.className = "badge badge-idle";
@@ -611,9 +690,13 @@ async function refreshSelectedTaskArtifact(taskId, taskObj, run) {
       artifactHashBadgeEl.title = detail.artifact.sha256_hex;
       artifactMetaEl.textContent =
         `${detail.task_key} · attempt ${detail.artifact.attempt} · epoch ${detail.artifact.lease_epoch} · ${detail.artifact.size_bytes} B`;
-      artifactPayloadEl.textContent = JSON.stringify(detail.artifact.payload, null, 2);
+      currentArtifactJson = JSON.stringify(detail.artifact.payload, null, 2);
+      artifactPayloadEl.textContent = currentArtifactJson;
       artifactPayloadEl.classList.remove("hidden");
+      copyArtifactBtnEl.classList.remove("hidden");
     } else {
+      currentArtifactJson = "";
+      copyArtifactBtnEl.classList.add("hidden");
       artifactHashBadgeEl.textContent = "no output";
       artifactHashBadgeEl.className = "badge badge-idle";
       artifactMetaEl.textContent = `${detail.task_key} · consumed upstream inputs only`;
@@ -638,24 +721,12 @@ async function refreshSelectedTaskArtifact(taskId, taskObj, run) {
   }
 }
 
-function renderDAG(run) {
-  const tasks = run.tasks || [];
-  const edges = run.edges || [];
-  if (tasks.length === 0) {
-    dagSvgEl.innerHTML = "";
-    return;
-  }
-
-  const artifactsByTask = new Map((run.artifacts || []).map((a) => [a.task_id, a]));
+function computeTopologicalOrder(tasks, edges) {
   const byId = new Map(tasks.map((t) => [t.id, t]));
   const parents = new Map(tasks.map((t) => [t.id, []]));
-  const children = new Map(tasks.map((t) => [t.id, []]));
   for (const e of edges) {
     if (parents.has(e.child_task_id)) parents.get(e.child_task_id).push(e.parent_task_id);
-    if (children.has(e.parent_task_id)) children.get(e.parent_task_id).push(e.child_task_id);
   }
-
-  // Compute topological depth (longest path from roots).
   const depth = new Map();
   const getDepth = (id) => {
     if (depth.has(id)) return depth.get(id);
@@ -666,24 +737,45 @@ function renderDAG(run) {
   };
   tasks.forEach((t) => getDepth(t.id));
 
+  const sorted = [...tasks].sort((a, b) => {
+    const da = depth.get(a.id);
+    const db = depth.get(b.id);
+    if (da !== db) return da - db;
+    return a.task_key.localeCompare(b.task_key);
+  });
+  return { byId, depth, sorted };
+}
+
+function renderDAG(run) {
+  const tasks = run.tasks || [];
+  const edges = run.edges || [];
+  if (tasks.length === 0) {
+    dagSvgEl.innerHTML = "";
+    return;
+  }
+
+  const artifactsByTask = new Map((run.artifacts || []).map((a) => [a.task_id, a]));
+  const { byId, depth, sorted } = computeTopologicalOrder(tasks, edges);
+  const topoIndex = new Map(sorted.map((t, i) => [t.id, `N${String(i + 1).padStart(2, "0")}`]));
+
   const layers = new Map();
-  for (const t of tasks) {
+  for (const t of sorted) {
     const d = depth.get(t.id);
     if (!layers.has(d)) layers.set(d, []);
     layers.get(d).push(t);
   }
 
-  const nodeW = 245;
-  const nodeH = 102;
+  const nodeW = 250;
+  const nodeH = 104;
   const gapX = 72;
   const gapY = 22;
-  const padX = 20;
-  const padY = 20;
+  const padX = 22;
+  const padY = 28;
 
   const maxDepth = Math.max(...layers.keys());
   const maxRows = Math.max(...Array.from(layers.values()).map((arr) => arr.length));
-  const svgW = Math.max(600, padX * 2 + (maxDepth + 1) * nodeW + maxDepth * gapX);
-  const svgH = Math.max(250, padY * 2 + maxRows * nodeH + (maxRows - 1) * gapY);
+  const svgW = Math.max(620, padX * 2 + (maxDepth + 1) * nodeW + maxDepth * gapX);
+  const svgH = Math.max(264, padY * 2 + maxRows * nodeH + (maxRows - 1) * gapY);
 
   dagSvgEl.setAttribute("width", svgW);
   dagSvgEl.setAttribute("height", svgH);
@@ -701,7 +793,7 @@ function renderDAG(run) {
   let html = `
     <defs>
       <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="3.5" orient="auto">
-        <polygon points="0 0, 8 3.5, 0 7" fill="#475569"></polygon>
+        <polygon points="0 0, 8 3.5, 0 7" fill="currentColor" style="color: var(--edge)"></polygon>
       </marker>
     </defs>
   `;
@@ -715,10 +807,20 @@ function renderDAG(run) {
     const x2 = to.x - 2;
     const y2 = to.y + nodeH / 2;
     const cx = (x1 + x2) / 2;
-    html += `<path d="M ${x1} ${y1} C ${cx} ${y1}, ${cx} ${y2}, ${x2} ${y2}" fill="none" stroke="#475569" stroke-width="2" marker-end="url(#arrow)" />`;
+    const pathD = `M ${x1} ${y1} C ${cx} ${y1}, ${cx} ${y2}, ${x2} ${y2}`;
+    html += `<path d="${pathD}" class="dag-edge-base" marker-end="url(#arrow)" />`;
+
+    const parentTask = byId.get(e.parent_task_id);
+    const childTask = byId.get(e.child_task_id);
+    const hasArtifactFlow = artifactsByTask.has(e.parent_task_id) ||
+      parentTask?.state === "running" ||
+      childTask?.state === "running";
+    if (hasArtifactFlow) {
+      html += `<path d="${pathD}" class="dag-edge-pulse" />`;
+    }
   }
 
-  for (const t of tasks) {
+  for (const t of sorted) {
     const pos = coords.get(t.id);
     const isSelected = t.id === selectedTaskId ? "selected" : "";
     const exitStr = t.exit_code !== undefined && t.exit_code !== null ? `exit=${t.exit_code}` : "";
@@ -729,14 +831,20 @@ function renderDAG(run) {
       ? `<span class="badge badge-artifact" title="sha256:${escapeHtml(art.sha256_hex)}">sha:${escapeHtml(art.sha256_hex.slice(0, 8))}</span>`
       : "";
     const replayBtn = t.state === "dead_letter"
-      ? `<button class="btn-replay" data-replay-id="${t.id}">Replay DLQ</button>`
+      ? `<button class="btn-replay" type="button" data-replay-id="${t.id}">Replay DLQ</button>`
       : "";
+    const pulseDot = t.state === "running" ? `<span class="running-pulse"></span>` : "";
+    const nIdx = topoIndex.get(t.id);
 
     html += `
       <foreignObject x="${pos.x}" y="${pos.y}" width="${nodeW}" height="${nodeH}">
         <div xmlns="http://www.w3.org/1999/xhtml" class="dag-node-card state-${escapeHtml(t.state)} ${isSelected}" data-task-id="${t.id}">
           <div class="dag-node-head">
-            <span class="dag-node-key" title="${escapeHtml(t.task_key)}">${escapeHtml(t.task_key)}</span>
+            <div class="dag-node-title">
+              <span class="node-idx">${nIdx}</span>
+              ${pulseDot}
+              <span class="dag-node-key" title="${escapeHtml(t.task_key)}">${escapeHtml(t.task_key)}</span>
+            </div>
             <span class="badge badge-${escapeHtml(t.state)}">${escapeHtml(t.state)}</span>
           </div>
           <div class="dag-node-meta">
@@ -764,14 +872,109 @@ function renderDAG(run) {
         return;
       }
       const tid = el.dataset.taskId;
-      const taskObj = byId.get(tid);
-      if (selectedTaskId !== tid) {
-        selectedTaskId = tid;
-        renderDAG(run);
-        openLogStream(tid, taskObj);
+      selectTask(tid, byId.get(tid), latestSelectedRun || run);
+    });
+  });
+}
+
+function renderGanttWaterfall(run) {
+  const tasks = run.tasks || [];
+  const edges = run.edges || [];
+  if (tasks.length === 0) {
+    ganttSpanEl.textContent = "SPAN: 0 ms";
+    ganttChartEl.innerHTML = '<div class="muted small">No tasks to chart.</div>';
+    return;
+  }
+
+  const { byId, sorted } = computeTopologicalOrder(tasks, edges);
+  const topoIndex = new Map(sorted.map((t, i) => [t.id, `N${String(i + 1).padStart(2, "0")}`]));
+
+  const activeStarts = [];
+  const activeEnds = [];
+  const nowMs = Date.now();
+
+  for (const t of sorted) {
+    const avail = parseIsoMs(t.available_at);
+    const claim = parseIsoMs(t.claimed_at);
+    const boot = parseIsoMs(t.container_started_at);
+    const fin = parseIsoMs(t.finished_at);
+
+    if (claim !== null) {
+      activeStarts.push(avail !== null ? Math.min(avail, claim) : claim);
+    } else if (avail !== null && t.state !== "pending") {
+      activeStarts.push(avail);
+    }
+
+    if (fin !== null) {
+      activeEnds.push(fin);
+    } else if (boot !== null || claim !== null) {
+      activeEnds.push(Math.max(nowMs, boot || claim));
+    }
+  }
+
+  const runCreated = parseIsoMs(run.created_at) || nowMs;
+  const tMin = activeStarts.length > 0 ? Math.min(...activeStarts) : runCreated;
+  const tMax = activeEnds.length > 0 ? Math.max(...activeEnds, tMin + 1) : tMin + 1;
+  const spanMs = Math.max(1, tMax - tMin);
+  ganttSpanEl.textContent = `SPAN: ${activeEnds.length > 0 ? spanMs : 0} ms`;
+
+  const pct = (ms) => Math.max(0, Math.min(100, ((ms - tMin) / spanMs) * 100));
+  const widthPct = (a, b) => Math.max(0.6, Math.min(100 - pct(a), ((Math.max(a, b) - a) / spanMs) * 100));
+
+  ganttChartEl.innerHTML = sorted.map((t) => {
+    const avail = parseIsoMs(t.available_at);
+    const claim = parseIsoMs(t.claimed_at);
+    const boot = parseIsoMs(t.container_started_at);
+    const fin = parseIsoMs(t.finished_at);
+    const selectedCls = t.id === selectedTaskId ? "selected" : "";
+    const nIdx = topoIndex.get(t.id);
+
+    let trackHtml = "";
+    if (claim !== null) {
+      const qStart = avail !== null ? Math.min(avail, claim) : claim;
+      if (claim >= qStart) {
+        trackHtml += `<div class="gantt-seg seg-queue" style="left:${pct(qStart)}%;width:${widthPct(qStart, claim)}%" title="Queue Wait"></div>`;
       }
-      renderTaskInsights(taskObj);
-      refreshSelectedTaskArtifact(tid, taskObj, latestSelectedRun || run);
+      if (boot !== null) {
+        trackHtml += `<div class="gantt-seg seg-boot" style="left:${pct(claim)}%;width:${widthPct(claim, boot)}%" title="Sandbox Boot"></div>`;
+        const execEnd = fin !== null ? fin : Math.max(nowMs, boot);
+        const execCls = t.state === "running"
+          ? "seg-exec-run"
+          : (t.state === "cancelled" ? "seg-exec-cancel" : (t.state === "succeeded" ? "seg-exec" : "seg-exec-err"));
+        trackHtml += `<div class="gantt-seg ${execCls}" style="left:${pct(boot)}%;width:${widthPct(boot, execEnd)}%" title="Execution"></div>`;
+      } else if (fin !== null) {
+        const execCls = t.state === "cancelled" ? "seg-exec-cancel" : "seg-exec-err";
+        trackHtml += `<div class="gantt-seg ${execCls}" style="left:${pct(claim)}%;width:${widthPct(claim, fin)}%" title="Pre-boot failure/cancel"></div>`;
+      }
+    } else {
+      trackHtml = `<div class="gantt-unclaimed">${escapeHtml(t.state)}</div>`;
+    }
+
+    let readout = escapeHtml(t.state);
+    if (t.timing) {
+      const q = t.timing.queue_wait_ms !== undefined ? t.timing.queue_wait_ms : "-";
+      const b = t.timing.sandbox_boot_ms !== undefined ? t.timing.sandbox_boot_ms : "-";
+      const e = t.timing.execution_ms !== undefined ? t.timing.execution_ms : "-";
+      const tot = t.timing.total_ms !== undefined ? `${t.timing.total_ms}ms` : "running";
+      readout = `${tot} (Q:${q} B:${b} E:${e})`;
+    }
+
+    return `
+      <div class="gantt-row ${selectedCls}" data-task-id="${t.id}">
+        <div class="gantt-label">
+          <span class="node-idx">${nIdx}</span>
+          <span class="gantt-label-key" title="${escapeHtml(t.task_key)}">${escapeHtml(t.task_key)}</span>
+        </div>
+        <div class="gantt-track">${trackHtml}</div>
+        <div class="gantt-readout">${readout}</div>
+      </div>
+    `;
+  }).join("");
+
+  ganttChartEl.querySelectorAll(".gantt-row").forEach((row) => {
+    row.addEventListener("click", () => {
+      const tid = row.dataset.taskId;
+      selectTask(tid, byId.get(tid), latestSelectedRun || run);
     });
   });
 }
@@ -790,7 +993,7 @@ function openLogStream(taskId, taskObj) {
   logTerminalEl.innerHTML = "";
   if (taskObj) {
     document.getElementById("selected-task-info").textContent =
-      `${taskObj.task_key} (${taskObj.state}) · attempt ${taskObj.attempt}`;
+      `${taskObj.task_key} (${taskObj.state}) · attempt ${taskObj.attempt} · epoch ${taskObj.lease_epoch}`;
   }
 
   sseStatusEl.textContent = "streaming";
@@ -838,6 +1041,155 @@ function openLogStream(taskId, taskObj) {
   };
 }
 
+function buildCommandActions() {
+  const actions = [
+    { label: "Preset: Python Eval Diamond DAG", tag: "PRESET", run: () => setPreset("eval") },
+    { label: "Preset: Adversarial Sandbox Suite", tag: "PRESET", run: () => setPreset("adversarial") },
+    { label: "Preset: DLQ Replay Demo", tag: "PRESET", run: () => setPreset("dlq") },
+    { label: "Preset: Cancel Demo (15s)", tag: "PRESET", run: () => setPreset("cancel") },
+    { label: "Preset: Chaos Failover (8s)", tag: "PRESET", run: () => setPreset("chaos") },
+    { label: "Submit Active DAG JSON", tag: "ACTION", run: () => submitRun() },
+    { label: "Toggle Theme (Charcoal / Warm Paper)", tag: "THEME", run: () => toggleTheme() }
+  ];
+
+  if (latestSelectedRun && latestSelectedRun.status === "running") {
+    actions.push({
+      label: `Cancel Active Run (${latestSelectedRun.name})`,
+      tag: "CANCEL",
+      run: () => cancelSelectedRun()
+    });
+  }
+
+  if (chaosEnabled) {
+    for (const w of latestWorkers) {
+      actions.push({
+        label: `Crash Worker: ${w.id}`,
+        tag: "CHAOS",
+        run: () => crashWorker(w.id)
+      });
+    }
+  }
+
+  for (const r of latestRunsList.slice(0, 6)) {
+    actions.push({
+      label: `Jump to Run: ${r.name} (${r.status})`,
+      tag: r.id.slice(0, 8),
+      run: () => selectRun(r.id)
+    });
+  }
+
+  return actions;
+}
+
+function renderCommandPaletteList() {
+  const query = cmdInputEl.value.trim().toLowerCase();
+  const all = buildCommandActions();
+  cmdFilteredActions = query
+    ? all.filter((a) => a.label.toLowerCase().includes(query) || a.tag.toLowerCase().includes(query))
+    : all;
+
+  if (cmdActiveIdx >= cmdFilteredActions.length) {
+    cmdActiveIdx = Math.max(0, cmdFilteredActions.length - 1);
+  }
+
+  if (cmdFilteredActions.length === 0) {
+    cmdListEl.innerHTML = '<div class="muted small">No matching commands.</div>';
+    return;
+  }
+
+  cmdListEl.innerHTML = cmdFilteredActions.map((a, idx) => `
+    <div class="cmd-item ${idx === cmdActiveIdx ? "active" : ""}" role="option" aria-selected="${idx === cmdActiveIdx}" data-cmd-idx="${idx}">
+      <span>${escapeHtml(a.label)}</span>
+      <span class="cmd-item-tag">${escapeHtml(a.tag)}</span>
+    </div>
+  `).join("");
+
+  cmdListEl.querySelectorAll(".cmd-item").forEach((el) => {
+    el.addEventListener("click", () => {
+      const idx = Number(el.dataset.cmdIdx);
+      const act = cmdFilteredActions[idx];
+      closeCommandPalette();
+      if (act) act.run();
+    });
+  });
+}
+
+function openCommandPalette() {
+  cmdBackdropEl.classList.remove("hidden");
+  cmdInputEl.value = "";
+  cmdActiveIdx = 0;
+  renderCommandPaletteList();
+  cmdInputEl.focus();
+}
+
+function closeCommandPalette() {
+  cmdBackdropEl.classList.add("hidden");
+}
+
+copyArtifactBtnEl.addEventListener("click", async () => {
+  if (!currentArtifactJson) return;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(currentArtifactJson);
+    }
+    copyArtifactBtnEl.textContent = "COPIED";
+    setTimeout(() => {
+      copyArtifactBtnEl.textContent = "Copy JSON";
+    }, 1200);
+  } catch {
+    // Ignore clipboard API refusal in headless contexts.
+  }
+});
+
+themeToggleBtnEl.addEventListener("click", toggleTheme);
+cmdPaletteBtnEl.addEventListener("click", openCommandPalette);
+cmdBackdropEl.addEventListener("click", (ev) => {
+  if (ev.target === cmdBackdropEl) {
+    closeCommandPalette();
+  }
+});
+cmdInputEl.addEventListener("input", () => {
+  cmdActiveIdx = 0;
+  renderCommandPaletteList();
+});
+cmdInputEl.addEventListener("keydown", (ev) => {
+  if (ev.key === "ArrowDown") {
+    ev.preventDefault();
+    if (cmdFilteredActions.length > 0) {
+      cmdActiveIdx = (cmdActiveIdx + 1) % cmdFilteredActions.length;
+      renderCommandPaletteList();
+    }
+  } else if (ev.key === "ArrowUp") {
+    ev.preventDefault();
+    if (cmdFilteredActions.length > 0) {
+      cmdActiveIdx = (cmdActiveIdx - 1 + cmdFilteredActions.length) % cmdFilteredActions.length;
+      renderCommandPaletteList();
+    }
+  } else if (ev.key === "Enter") {
+    ev.preventDefault();
+    const act = cmdFilteredActions[cmdActiveIdx];
+    closeCommandPalette();
+    if (act) act.run();
+  } else if (ev.key === "Escape") {
+    ev.preventDefault();
+    closeCommandPalette();
+  }
+});
+
+document.addEventListener("keydown", (ev) => {
+  if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k") {
+    ev.preventDefault();
+    if (cmdBackdropEl.classList.contains("hidden")) {
+      openCommandPalette();
+    } else {
+      closeCommandPalette();
+    }
+  } else if (ev.key === "Escape" && !cmdBackdropEl.classList.contains("hidden")) {
+    ev.preventDefault();
+    closeCommandPalette();
+  }
+});
+
 document.querySelectorAll("[data-preset]").forEach((btn) => {
   btn.addEventListener("click", () => setPreset(btn.dataset.preset));
 });
@@ -848,6 +1200,13 @@ document.getElementById("clear-logs-btn").addEventListener("click", () => {
   logTerminalEl.innerHTML = "";
 });
 
+let savedTheme = "charcoal";
+try {
+  savedTheme = localStorage.getItem("crucible-theme") || "charcoal";
+} catch {
+  savedTheme = "charcoal";
+}
+applyTheme(savedTheme);
 setPreset("eval");
 refreshMetricsAndWorkers();
 refreshRuns();
