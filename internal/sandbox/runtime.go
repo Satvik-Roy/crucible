@@ -22,9 +22,33 @@ type ExecutionResult struct {
 	ArtifactError     error
 }
 
+// ExecuteOption configures optional hooks on Runtime.Execute.
+type ExecuteOption func(*executeOptions)
+
+type executeOptions struct {
+	onContainerStarted func()
+}
+
+// WithOnContainerStarted registers a synchronous callback invoked right after the container or process starts.
+func WithOnContainerStarted(fn func()) ExecuteOption {
+	return func(o *executeOptions) {
+		o.onContainerStarted = fn
+	}
+}
+
+func applyExecuteOptions(opts []ExecuteOption) executeOptions {
+	var cfg executeOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	return cfg
+}
+
 // Runtime executes a task inside an isolated sandbox and cleans up orphaned workloads.
 type Runtime interface {
 	Name() domain.Runtime
-	Execute(ctx context.Context, task domain.Task, extraEnv map[string]string, sink *BoundedLogSink) (ExecutionResult, error)
+	Execute(ctx context.Context, task domain.Task, extraEnv map[string]string, sink *BoundedLogSink, opts ...ExecuteOption) (ExecutionResult, error)
 	CleanupOrphans(ctx context.Context, workerID string) (int, error)
 }

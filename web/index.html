@@ -43,6 +43,7 @@
             <button class="btn btn-ghost" data-preset="adversarial">Adversarial Suite</button>
             <button class="btn btn-ghost" data-preset="dlq">DLQ Replay Demo</button>
             <button class="btn btn-ghost" data-preset="cancel">Cancel Demo (15s)</button>
+            <button class="btn btn-ghost" data-preset="chaos">Chaos Failover (8s)</button>
           </div>
         </div>
         <div class="composer">
@@ -101,6 +102,8 @@
             <button id="clear-logs-btn" class="btn btn-ghost btn-xs">Clear</button>
           </div>
         </div>
+        <div id="task-timing-bar" class="timing-bar hidden"></div>
+        <div id="task-diagnostic-banner" class="diag-banner hidden"></div>
         <pre id="log-terminal" class="log-terminal"></pre>
       </section>
 

@@ -82,6 +82,8 @@ func (s *Store) tryClaimNextTask(ctx context.Context, workerID string, ttlMs int
 		    lease_epoch = t.lease_epoch + 1,
 		    attempt = t.attempt + 1,
 		    lease_expires_at = NOW() + ($2 * INTERVAL '1 millisecond'),
+		    claimed_at = GREATEST(clock_timestamp(), t.available_at),
+		    container_started_at = NULL,
 		    started_at = COALESCE(t.started_at, NOW()),
 		    updated_at = NOW()
 		FROM next_task nt
@@ -89,9 +91,9 @@ func (s *Store) tryClaimNextTask(ctx context.Context, workerID string, ttlMs int
 		RETURNING t.id, t.run_id, t.task_key, t.name, t.runtime, t.image, t.command, t.env,
 		          t.cpu_millicores, t.memory_mb, t.pids_limit, t.timeout_seconds,
 		          t.network_disabled, t.state, t.attempt, t.max_attempts, t.lease_epoch,
-		          t.worker_id, t.lease_expires_at, t.available_at, t.exit_code,
-		          t.error_message, t.output_truncated, t.created_at, t.started_at,
-		          t.finished_at, t.updated_at
+		          t.worker_id, t.lease_expires_at, t.available_at, t.claimed_at,
+		          t.container_started_at, t.exit_code, t.error_message, t.output_truncated,
+		          t.created_at, t.started_at, t.finished_at, t.updated_at
 	`, workerID, ttlMs, runtimes))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, false, domain.ErrNotFound
@@ -162,6 +164,31 @@ func (s *Store) IsTaskLeaseActive(ctx context.Context, taskID uuid.UUID, workerI
 		return false, fmt.Errorf("check task %s lease active: %w", taskID, err)
 	}
 	return active, nil
+}
+
+// MarkTaskContainerStarted records container_started_at = NOW() (clamped >= claimed_at)
+// under strict lease fencing. Returns domain.ErrLeaseLost if the lease is no longer active.
+func (s *Store) MarkTaskContainerStarted(ctx context.Context, taskID uuid.UUID, workerID string, leaseEpoch int64) error {
+	if workerID == "" || leaseEpoch <= 0 {
+		return domain.ErrLeaseLost
+	}
+
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE tasks
+		SET container_started_at = GREATEST(clock_timestamp(), COALESCE(claimed_at, clock_timestamp())),
+		    updated_at = NOW()
+		WHERE id = $1
+		  AND state = 'running'
+		  AND worker_id = $2
+		  AND lease_epoch = $3
+	`, taskID, workerID, leaseEpoch)
+	if err != nil {
+		return fmt.Errorf("mark container started for task %s: %w", taskID, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrLeaseLost
+	}
+	return nil
 }
 
 // RenewLease extends the lease TTL for a running task if and only if (id, state='running', worker_id, lease_epoch) match.
@@ -246,8 +273,9 @@ func (s *Store) CompleteTaskSucceeded(
 		UPDATE tasks
 		SET state = 'succeeded',
 		    exit_code = $4,
+		    error_message = NULL,
 		    lease_expires_at = NULL,
-		    finished_at = NOW(),
+		    finished_at = GREATEST(clock_timestamp(), COALESCE(container_started_at, claimed_at, clock_timestamp())),
 		    updated_at = NOW()
 		WHERE id = $1
 		  AND state = 'running'
@@ -407,6 +435,8 @@ func (s *Store) CompleteTaskFailed(ctx context.Context, taskID uuid.UUID, worker
 			SET state = 'ready',
 			    worker_id = NULL,
 			    lease_expires_at = NULL,
+			    claimed_at = NULL,
+			    container_started_at = NULL,
 			    available_at = NOW() + ($2 * INTERVAL '1 millisecond'),
 			    exit_code = $3,
 			    error_message = $4,
@@ -423,7 +453,7 @@ func (s *Store) CompleteTaskFailed(ctx context.Context, taskID uuid.UUID, worker
 			    lease_expires_at = NULL,
 			    exit_code = $2,
 			    error_message = $3,
-			    finished_at = NOW(),
+			    finished_at = GREATEST(clock_timestamp(), COALESCE(container_started_at, claimed_at, clock_timestamp())),
 			    updated_at = NOW()
 			WHERE id = $1
 		`, taskID, exitCode, errMsg); err != nil {

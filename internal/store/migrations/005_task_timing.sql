@@ -1,0 +1,3 @@
+ALTER TABLE tasks
+    ADD COLUMN IF NOT EXISTS claimed_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS container_started_at TIMESTAMPTZ;

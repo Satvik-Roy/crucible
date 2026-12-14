@@ -234,6 +234,67 @@ const PRESETS = {
         network_disabled: true
       }
     ]
+  },
+  chaos: {
+    name: "chaos-failover-pipeline",
+    tasks: [
+      {
+        key: "stage_prepare",
+        name: "Prepare Failover Payload (2s)",
+        runtime: "docker",
+        image: "python:3.12-alpine",
+        command: [
+          "python3",
+          "-u",
+          "-c",
+          "import json, time\nprint('[prepare] generating dataset seed', flush=True)\ntime.sleep(2)\nprint('__CRUCIBLE_ARTIFACT__=' + json.dumps({'seed': 'failover-v1', 'items': 42}))"
+        ],
+        cpu_millicores: 250,
+        memory_mb: 64,
+        pids_limit: 16,
+        timeout_seconds: 20,
+        max_attempts: 3,
+        network_disabled: true
+      },
+      {
+        key: "stage_resilient_eval",
+        name: "Resilient Eval (8s)",
+        runtime: "docker",
+        image: "python:3.12-alpine",
+        depends_on: ["stage_prepare"],
+        command: [
+          "python3",
+          "-u",
+          "-c",
+          "import json, os, time\np = json.loads(os.environ['CRUCIBLE_INPUTS_JSON'])['stage_prepare']\nfor i in range(1, 9):\n  print(f'[resilient] seed={p[\"seed\"]} progress {i}/8', flush=True)\n  time.sleep(1)\nprint('__CRUCIBLE_ARTIFACT__=' + json.dumps({'seed': p['seed'], 'evaluated': p['items'], 'status': 'ok'}))"
+        ],
+        cpu_millicores: 250,
+        memory_mb: 64,
+        pids_limit: 16,
+        timeout_seconds: 25,
+        max_attempts: 3,
+        network_disabled: true
+      },
+      {
+        key: "stage_finalize",
+        name: "Finalize Failover Result (1s)",
+        runtime: "docker",
+        image: "python:3.12-alpine",
+        depends_on: ["stage_resilient_eval"],
+        command: [
+          "python3",
+          "-u",
+          "-c",
+          "import json, os, time\nr = json.loads(os.environ['CRUCIBLE_INPUTS_JSON'])['stage_resilient_eval']\ntime.sleep(1)\nprint(f\"[finalize] seed={r['seed']} evaluated={r['evaluated']} status={r['status']}\", flush=True)"
+        ],
+        cpu_millicores: 250,
+        memory_mb: 64,
+        pids_limit: 16,
+        timeout_seconds: 15,
+        max_attempts: 3,
+        network_disabled: true
+      }
+    ]
   }
 };
 
@@ -255,6 +316,8 @@ const artifactHashBadgeEl = document.getElementById("artifact-hash-badge");
 const artifactProvenanceEl = document.getElementById("artifact-provenance");
 const artifactPayloadEl = document.getElementById("artifact-payload");
 const cancelRunBtnEl = document.getElementById("cancel-run-btn");
+const taskTimingBarEl = document.getElementById("task-timing-bar");
+const taskDiagnosticBannerEl = document.getElementById("task-diagnostic-banner");
 
 function setPreset(key) {
   dagTextarea.value = JSON.stringify(PRESETS[key], null, 2);
@@ -280,6 +343,47 @@ function clearArtifactPanel() {
   artifactProvenanceEl.innerHTML = '<div class="muted small">No task selected.</div>';
   artifactPayloadEl.textContent = "";
   artifactPayloadEl.classList.add("hidden");
+}
+
+function clearTaskInsights() {
+  taskTimingBarEl.innerHTML = "";
+  taskTimingBarEl.classList.add("hidden");
+  taskDiagnosticBannerEl.innerHTML = "";
+  taskDiagnosticBannerEl.className = "diag-banner hidden";
+}
+
+function renderTaskInsights(taskObj) {
+  if (!taskObj) {
+    clearTaskInsights();
+    return;
+  }
+
+  const tm = taskObj.timing;
+  if (tm && (tm.queue_wait_ms !== undefined || tm.sandbox_boot_ms !== undefined || tm.execution_ms !== undefined || tm.total_ms !== undefined)) {
+    const parts = [];
+    if (tm.queue_wait_ms !== undefined) parts.push(`<span class="timing-pill"><strong>Queue:</strong> ${tm.queue_wait_ms} ms</span>`);
+    if (tm.sandbox_boot_ms !== undefined) parts.push(`<span class="timing-pill"><strong>Boot:</strong> ${tm.sandbox_boot_ms} ms</span>`);
+    if (tm.execution_ms !== undefined) parts.push(`<span class="timing-pill"><strong>Exec:</strong> ${tm.execution_ms} ms</span>`);
+    if (tm.total_ms !== undefined) parts.push(`<span class="timing-pill"><strong>Total:</strong> ${tm.total_ms} ms</span>`);
+    taskTimingBarEl.innerHTML = parts.join("");
+    taskTimingBarEl.classList.remove("hidden");
+  } else {
+    taskTimingBarEl.innerHTML = "";
+    taskTimingBarEl.classList.add("hidden");
+  }
+
+  const diag = taskObj.diagnostic;
+  if (diag) {
+    const sevClass = diag.severity === "error" || diag.severity === "warning" || diag.severity === "info"
+      ? `diag-${diag.severity}`
+      : "diag-info";
+    taskDiagnosticBannerEl.className = `diag-banner ${sevClass}`;
+    taskDiagnosticBannerEl.innerHTML =
+      `<strong>[${escapeHtml(diag.code)}] ${escapeHtml(diag.title)}</strong> — ${escapeHtml(diag.summary)}`;
+  } else {
+    taskDiagnosticBannerEl.innerHTML = "";
+    taskDiagnosticBannerEl.className = "diag-banner hidden";
+  }
 }
 
 async function apiFetch(url, opts = {}) {
@@ -326,6 +430,7 @@ async function submitRun() {
     selectedTaskId = null;
     closeLogStream();
     clearArtifactPanel();
+    clearTaskInsights();
     await Promise.all([refreshRuns(), refreshSelectedRun()]);
   } catch (e) {
     showFeedback(false, e.message);
@@ -358,6 +463,16 @@ async function cancelSelectedRun() {
   }
 }
 
+async function crashWorker(workerId) {
+  try {
+    await apiFetch(`/v1/chaos/workers/${encodeURIComponent(workerId)}/crash`, { method: "POST" });
+    showFeedback(true, `Triggered chaos crash on ${workerId} — watching reaper failover...`);
+    await Promise.all([refreshMetricsAndWorkers(), refreshRuns(), refreshSelectedRun()]);
+  } catch (e) {
+    showFeedback(false, `Crash trigger failed on ${workerId}: ${e.message}`);
+  }
+}
+
 async function refreshMetricsAndWorkers() {
   try {
     const [{ data: m }, { data: wData }] = await Promise.all([
@@ -378,9 +493,15 @@ async function refreshMetricsAndWorkers() {
     if (workers.length === 0) {
       fleetEl.innerHTML = '<span class="muted">No active workers connected.</span>';
     } else {
-      fleetEl.innerHTML = workers.map((w) =>
-        `<span class="worker-chip"><span class="dot"></span>${escapeHtml(w.id)} (${escapeHtml(w.runtime)} · c=${w.concurrency})</span>`
-      ).join("");
+      fleetEl.innerHTML = workers.map((w) => {
+        const crashBtn = m.chaos_enabled
+          ? `<button class="btn-crash" data-crash-worker="${escapeHtml(w.id)}" title="Simulate abrupt worker crash (ENABLE_CHAOS_API)">[Crash]</button>`
+          : "";
+        return `<span class="worker-chip"><span class="dot"></span>${escapeHtml(w.id)} (${escapeHtml(w.runtime)} · c=${w.concurrency})${crashBtn}</span>`;
+      }).join("");
+      fleetEl.querySelectorAll("[data-crash-worker]").forEach((btn) => {
+        btn.addEventListener("click", () => crashWorker(btn.dataset.crashWorker));
+      });
     }
   } catch {
     // Transient polling errors ignored until next tick.
@@ -428,6 +549,7 @@ async function refreshRuns() {
         selectedTaskId = null;
         closeLogStream();
         clearArtifactPanel();
+        clearTaskInsights();
         refreshRuns();
         refreshSelectedRun();
       });
@@ -453,6 +575,7 @@ async function refreshSelectedRun() {
     if (selectedTaskId) {
       const taskObj = (run.tasks || []).find((t) => t.id === selectedTaskId);
       if (taskObj) {
+        renderTaskInsights(taskObj);
         await refreshSelectedTaskArtifact(selectedTaskId, taskObj, run);
       }
     }
@@ -647,6 +770,7 @@ function renderDAG(run) {
         renderDAG(run);
         openLogStream(tid, taskObj);
       }
+      renderTaskInsights(taskObj);
       refreshSelectedTaskArtifact(tid, taskObj, latestSelectedRun || run);
     });
   });

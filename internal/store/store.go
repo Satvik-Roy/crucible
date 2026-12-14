@@ -23,6 +23,7 @@ const (
 	defaultMaxRetryBackoff  = 5 * time.Second
 	tasksNotifyChannel      = "crucible_tasks"
 	cancelNotifyChannel     = "crucible_cancel"
+	chaosNotifyChannel      = "crucible_chaos"
 )
 
 // Store wraps a PostgreSQL connection pool and provides transactional Crucible state-machine operations.
@@ -244,15 +245,15 @@ func (s *Store) GetRun(ctx context.Context, runID uuid.UUID) (*domain.Run, error
 	return getRunWithQueries(ctx, s.pool, runID)
 }
 
-// GetTask returns a single Task by ID, or domain.ErrNotFound if absent.
+// GetTask returns a single Task by ID (with computed Timing and Diagnostic), or domain.ErrNotFound if absent.
 func (s *Store) GetTask(ctx context.Context, taskID uuid.UUID) (*domain.Task, error) {
 	task, err := scanTask(s.pool.QueryRow(ctx, `
 		SELECT id, run_id, task_key, name, runtime, image, command, env,
 		       cpu_millicores, memory_mb, pids_limit, timeout_seconds,
 		       network_disabled, state, attempt, max_attempts, lease_epoch,
-		       worker_id, lease_expires_at, available_at, exit_code,
-		       error_message, output_truncated, created_at, started_at,
-		       finished_at, updated_at
+		       worker_id, lease_expires_at, available_at, claimed_at,
+		       container_started_at, exit_code, error_message, output_truncated,
+		       created_at, started_at, finished_at, updated_at
 		FROM tasks
 		WHERE id = $1
 	`, taskID))
@@ -263,6 +264,30 @@ func (s *Store) GetTask(ctx context.Context, taskID uuid.UUID) (*domain.Task, er
 		return nil, fmt.Errorf("get task %s: %w", taskID, err)
 	}
 	return &task, nil
+}
+
+// TriggerWorkerChaosCrash verifies the target worker is registered and active, then emits
+// pg_notify('crucible_chaos', workerID) so the matching worker executes its chaos crash hook.
+func (s *Store) TriggerWorkerChaosCrash(ctx context.Context, workerID string) error {
+	var existsActive bool
+	if err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM workers
+			WHERE id = $1
+			  AND status = 'active'
+			  AND last_heartbeat_at >= NOW() - INTERVAL '30 seconds'
+		)
+	`, workerID).Scan(&existsActive); err != nil {
+		return fmt.Errorf("verify active worker %s for chaos crash: %w", workerID, err)
+	}
+	if !existsActive {
+		return domain.ErrNotFound
+	}
+	if _, err := s.pool.Exec(ctx, `SELECT pg_notify($1, $2)`, chaosNotifyChannel, workerID); err != nil {
+		return fmt.Errorf("pg_notify %s for worker %s: %w", chaosNotifyChannel, workerID, err)
+	}
+	return nil
 }
 
 // ListRuns returns runs ordered from newest to oldest with per-run task state summaries.
@@ -419,9 +444,9 @@ func getRunWithQueries(ctx context.Context, q queryable, runID uuid.UUID) (*doma
 		SELECT id, run_id, task_key, name, runtime, image, command, env,
 		       cpu_millicores, memory_mb, pids_limit, timeout_seconds,
 		       network_disabled, state, attempt, max_attempts, lease_epoch,
-		       worker_id, lease_expires_at, available_at, exit_code,
-		       error_message, output_truncated, created_at, started_at,
-		       finished_at, updated_at
+		       worker_id, lease_expires_at, available_at, claimed_at,
+		       container_started_at, exit_code, error_message, output_truncated,
+		       created_at, started_at, finished_at, updated_at
 		FROM tasks
 		WHERE run_id = $1
 		ORDER BY created_at ASC, task_key ASC
@@ -504,9 +529,9 @@ func scanTask(row pgx.Row) (domain.Task, error) {
 		&t.ID, &t.RunID, &t.TaskKey, &t.Name, &rt, &t.Image, &t.Command, &envBytes,
 		&t.CPUMillicores, &t.MemoryMB, &t.PIDsLimit, &t.TimeoutSeconds,
 		&t.NetworkDisabled, &t.State, &t.Attempt, &t.MaxAttempts, &t.LeaseEpoch,
-		&t.WorkerID, &t.LeaseExpiresAt, &t.AvailableAt, &t.ExitCode,
-		&t.ErrorMessage, &t.OutputTruncated, &t.CreatedAt, &t.StartedAt,
-		&t.FinishedAt, &t.UpdatedAt,
+		&t.WorkerID, &t.LeaseExpiresAt, &t.AvailableAt, &t.ClaimedAt,
+		&t.ContainerStartedAt, &t.ExitCode, &t.ErrorMessage, &t.OutputTruncated,
+		&t.CreatedAt, &t.StartedAt, &t.FinishedAt, &t.UpdatedAt,
 	)
 	if err != nil {
 		return domain.Task{}, err
@@ -523,6 +548,8 @@ func scanTask(row pgx.Row) (domain.Task, error) {
 	if t.Env == nil {
 		t.Env = map[string]string{}
 	}
+	t.Timing = domain.ComputeTaskTiming(t)
+	t.Diagnostic = domain.ClassifyTaskDiagnostic(t)
 	return t, nil
 }
 

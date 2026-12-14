@@ -2,8 +2,12 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"strings"
 	"time"
+
+	"crucible/internal/domain"
 )
 
 const activeWorkerStaleWindow = 30 * time.Second
@@ -39,10 +43,40 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	metrics.ChaosEnabled = s.cfg.EnableChaosAPI
 	if s.reaper != nil {
 		metrics.ReapedLeasesTotal = s.reaper.ReapedTotal()
 		metrics.ReaperErrorsTotal = s.reaper.ErrorsTotal()
 	}
 
 	writeJSON(w, http.StatusOK, metrics)
+}
+
+func (s *Server) handleChaosCrashWorker(w http.ResponseWriter, r *http.Request) {
+	if !s.cfg.EnableChaosAPI {
+		writeError(w, http.StatusForbidden, "chaos_disabled", "chaos API is disabled (ENABLE_CHAOS_API=false)")
+		return
+	}
+
+	workerID := strings.TrimSpace(r.PathValue("id"))
+	if workerID == "" {
+		writeError(w, http.StatusBadRequest, "invalid_worker_id", "worker ID is required")
+		return
+	}
+
+	if err := s.store.TriggerWorkerChaosCrash(r.Context(), workerID); err != nil {
+		if errors.Is(err, domain.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "active worker not found")
+			return
+		}
+		s.logger.Error("trigger worker chaos crash failed", "worker_id", workerID, "error", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "failed to trigger worker chaos crash")
+		return
+	}
+
+	s.logger.Warn("chaos crash triggered for worker", "worker_id", workerID)
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"status":    "crash_triggered",
+		"worker_id": workerID,
+	})
 }

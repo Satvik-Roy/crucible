@@ -1,0 +1,61 @@
+{
+  "name": "chaos-failover-pipeline",
+  "tasks": [
+    {
+      "key": "stage_prepare",
+      "name": "Prepare Failover Payload (2s)",
+      "runtime": "docker",
+      "image": "python:3.12-alpine",
+      "command": [
+        "python3",
+        "-u",
+        "-c",
+        "import json, time\nprint('[prepare] generating dataset seed', flush=True)\ntime.sleep(2)\nprint('__CRUCIBLE_ARTIFACT__=' + json.dumps({'seed': 'failover-v1', 'items': 42}))"
+      ],
+      "cpu_millicores": 250,
+      "memory_mb": 64,
+      "pids_limit": 16,
+      "timeout_seconds": 20,
+      "max_attempts": 3,
+      "network_disabled": true
+    },
+    {
+      "key": "stage_resilient_eval",
+      "name": "Resilient Eval (8s)",
+      "runtime": "docker",
+      "image": "python:3.12-alpine",
+      "depends_on": ["stage_prepare"],
+      "command": [
+        "python3",
+        "-u",
+        "-c",
+        "import json, os, time\np = json.loads(os.environ['CRUCIBLE_INPUTS_JSON'])['stage_prepare']\nfor i in range(1, 9):\n  print(f'[resilient] seed={p[\"seed\"]} progress {i}/8', flush=True)\n  time.sleep(1)\nprint('__CRUCIBLE_ARTIFACT__=' + json.dumps({'seed': p['seed'], 'evaluated': p['items'], 'status': 'ok'}))"
+      ],
+      "cpu_millicores": 250,
+      "memory_mb": 64,
+      "pids_limit": 16,
+      "timeout_seconds": 25,
+      "max_attempts": 3,
+      "network_disabled": true
+    },
+    {
+      "key": "stage_finalize",
+      "name": "Finalize Failover Result (1s)",
+      "runtime": "docker",
+      "image": "python:3.12-alpine",
+      "depends_on": ["stage_resilient_eval"],
+      "command": [
+        "python3",
+        "-u",
+        "-c",
+        "import json, os, time\nr = json.loads(os.environ['CRUCIBLE_INPUTS_JSON'])['stage_resilient_eval']\ntime.sleep(1)\nprint(f\"[finalize] seed={r['seed']} evaluated={r['evaluated']} status={r['status']}\", flush=True)"
+      ],
+      "cpu_millicores": 250,
+      "memory_mb": 64,
+      "pids_limit": 16,
+      "timeout_seconds": 15,
+      "max_attempts": 3,
+      "network_disabled": true
+    }
+  ]
+}

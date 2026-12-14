@@ -75,7 +75,9 @@ func (r *DockerRuntime) Execute(
 	task domain.Task,
 	extraEnv map[string]string,
 	sink *BoundedLogSink,
+	opts ...ExecuteOption,
 ) (ExecutionResult, error) {
+	execOpts := applyExecuteOptions(opts)
 	startTime := time.Now()
 
 	if len(r.allowedImages) > 0 {
@@ -213,6 +215,9 @@ func (r *DockerRuntime) Execute(
 			Duration:     time.Since(startTime),
 			ErrorMessage: fmt.Sprintf("start container: %v", err),
 		}, fmt.Errorf("start container %s: %w", containerID, err)
+	}
+	if execOpts.onContainerStarted != nil {
+		execOpts.onContainerStarted()
 	}
 
 	runCtx, runCancel := context.WithTimeout(ctx, time.Duration(task.TimeoutSeconds)*time.Second)

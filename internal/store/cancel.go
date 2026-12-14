@@ -86,7 +86,7 @@ func (s *Store) CancelRun(ctx context.Context, runID uuid.UUID) (*domain.CancelR
 			    lease_expires_at = NULL,
 			    lease_epoch = lease_epoch + 1,
 			    error_message = 'cancelled by operator',
-			    finished_at = NOW(),
+			    finished_at = GREATEST(clock_timestamp(), COALESCE(container_started_at, claimed_at, clock_timestamp())),
 			    updated_at = NOW()
 			WHERE id = ANY($1)
 		`, taskIDs); err != nil {

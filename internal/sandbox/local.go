@@ -35,7 +35,9 @@ func (r *LocalRuntime) Execute(
 	task domain.Task,
 	extraEnv map[string]string,
 	sink *BoundedLogSink,
+	opts ...ExecuteOption,
 ) (ExecutionResult, error) {
+	execOpts := applyExecuteOptions(opts)
 	startTime := time.Now()
 	if len(task.Command) == 0 {
 		return ExecutionResult{
@@ -63,6 +65,9 @@ func (r *LocalRuntime) Execute(
 			Duration:     time.Since(startTime),
 			ErrorMessage: fmt.Sprintf("start local process: %v", err),
 		}, fmt.Errorf("start local task %s: %w", task.ID, err)
+	}
+	if execOpts.onContainerStarted != nil {
+		execOpts.onContainerStarted()
 	}
 
 	pgid := cmd.Process.Pid

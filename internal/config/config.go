@@ -49,6 +49,7 @@ type WorkerConfig struct {
 	LogFlushInterval      time.Duration
 	LogFlushBatchBytes    int
 	DockerAllowedImages   []string
+	EnableChaosAPI        bool
 }
 
 // APIConfig holds validated configuration for the Crucible HTTP/SSE control plane and reaper.
@@ -61,6 +62,7 @@ type APIConfig struct {
 	SSEPollInterval      time.Duration
 	SSEHeartbeatInterval time.Duration
 	StaticDir            string
+	EnableChaosAPI       bool
 }
 
 // LoadWorkerConfigFromEnv parses and validates WorkerConfig from process environment variables.
@@ -167,6 +169,12 @@ func LoadWorkerConfigFromEnv() (WorkerConfig, error) {
 		}
 		cfg.DockerAllowedImages = allowed
 	}
+
+	enableChaos, err := parseOptionalBoolEnv("ENABLE_CHAOS_API")
+	if err != nil {
+		return WorkerConfig{}, err
+	}
+	cfg.EnableChaosAPI = enableChaos
 
 	if err := cfg.Validate(); err != nil {
 		return WorkerConfig{}, err
@@ -284,6 +292,12 @@ func LoadAPIConfigFromEnv() (APIConfig, error) {
 		cfg.SSEHeartbeatInterval = time.Duration(sec) * time.Second
 	}
 
+	enableChaos, err := parseOptionalBoolEnv("ENABLE_CHAOS_API")
+	if err != nil {
+		return APIConfig{}, err
+	}
+	cfg.EnableChaosAPI = enableChaos
+
 	if err := cfg.Validate(); err != nil {
 		return APIConfig{}, err
 	}
@@ -314,4 +328,16 @@ func (c APIConfig) Validate() error {
 		return fmt.Errorf("SSE_HEARTBEAT_INTERVAL_SEC=%s must be >= 1s", c.SSEHeartbeatInterval)
 	}
 	return nil
+}
+
+func parseOptionalBoolEnv(key string) (bool, error) {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return false, nil
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return false, fmt.Errorf("parse %s: %w", key, err)
+	}
+	return b, nil
 }

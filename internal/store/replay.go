@@ -76,6 +76,8 @@ func (s *Store) ReplayDeadLetterTask(ctx context.Context, taskID uuid.UUID) (*do
 		SET state = 'ready',
 		    worker_id = NULL,
 		    lease_expires_at = NULL,
+		    claimed_at = NULL,
+		    container_started_at = NULL,
 		    exit_code = NULL,
 		    error_message = NULL,
 		    finished_at = NULL,
@@ -88,9 +90,9 @@ func (s *Store) ReplayDeadLetterTask(ctx context.Context, taskID uuid.UUID) (*do
 		RETURNING id, run_id, task_key, name, runtime, image, command, env,
 		          cpu_millicores, memory_mb, pids_limit, timeout_seconds,
 		          network_disabled, state, attempt, max_attempts, lease_epoch,
-		          worker_id, lease_expires_at, available_at, exit_code,
-		          error_message, output_truncated, created_at, started_at,
-		          finished_at, updated_at
+		          worker_id, lease_expires_at, available_at, claimed_at,
+		          container_started_at, exit_code, error_message, output_truncated,
+		          created_at, started_at, finished_at, updated_at
 	`, taskID, newMaxAttempts))
 	if err != nil {
 		return nil, fmt.Errorf("reset dead-letter task %s: %w", taskID, err)
@@ -138,6 +140,8 @@ func (s *Store) ReplayDeadLetterTask(ctx context.Context, taskID uuid.UUID) (*do
 			SET state = 'pending',
 			    worker_id = NULL,
 			    lease_expires_at = NULL,
+			    claimed_at = NULL,
+			    container_started_at = NULL,
 			    exit_code = NULL,
 			    error_message = NULL,
 			    finished_at = NULL,

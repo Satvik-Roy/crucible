@@ -150,6 +150,8 @@ func (s *Store) reapRunExpiredLeases(ctx context.Context, runID uuid.UUID, candi
 				SET state = 'ready',
 				    worker_id = NULL,
 				    lease_expires_at = NULL,
+				    claimed_at = NULL,
+				    container_started_at = NULL,
 				    lease_epoch = lease_epoch + 1,
 				    available_at = NOW() + ($2 * INTERVAL '1 millisecond'),
 				    error_message = 'lease expired',
@@ -167,7 +169,7 @@ func (s *Store) reapRunExpiredLeases(ctx context.Context, runID uuid.UUID, candi
 				    lease_expires_at = NULL,
 				    lease_epoch = lease_epoch + 1,
 				    error_message = 'lease expired',
-				    finished_at = NOW(),
+				    finished_at = GREATEST(clock_timestamp(), COALESCE(container_started_at, claimed_at, clock_timestamp())),
 				    updated_at = NOW()
 				WHERE id = $1
 			`, et.id); err != nil {

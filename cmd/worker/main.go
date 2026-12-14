@@ -77,6 +77,9 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	workerPool.OnChaosCrash = func() {
+		os.Exit(137)
+	}
 
 	sigCtx, sigCancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer sigCancel()
@@ -85,6 +88,7 @@ func run(logger *slog.Logger) error {
 		"worker_id", cfg.WorkerID,
 		"runtime_mode", cfg.WorkerRuntimeMode,
 		"concurrency", cfg.WorkerConcurrency,
+		"enable_chaos_api", cfg.EnableChaosAPI,
 	)
 
 	if err := workerPool.Run(sigCtx); err != nil {

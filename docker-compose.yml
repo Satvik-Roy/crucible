@@ -26,11 +26,12 @@ services:
     environment:
       DATABASE_URL: postgres://crucible:crucible@postgres:5432/crucible?sslmode=disable
       API_ADDR: :8080
-      REAPER_INTERVAL_MS: "2000"
+      REAPER_INTERVAL_MS: "500"
       REAPER_BATCH_SIZE: "50"
-      REAPER_BASE_BACKOFF_MS: "1000"
+      REAPER_BASE_BACKOFF_MS: "250"
       SSE_POLL_INTERVAL_MS: "200"
       SSE_HEARTBEAT_INTERVAL_SEC: "10"
+      ENABLE_CHAOS_API: "true"
     depends_on:
       postgres:
         condition: service_healthy
@@ -46,6 +47,7 @@ services:
       context: .
       target: worker
     image: crucible-worker:latest
+    restart: unless-stopped
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     environment:
@@ -53,11 +55,12 @@ services:
       WORKER_ID: worker-1
       WORKER_RUNTIME_MODE: docker
       WORKER_CONCURRENCY: "4"
-      LEASE_TTL_MS: "15000"
-      HEARTBEAT_INTERVAL_MS: "5000"
+      LEASE_TTL_MS: "4000"
+      HEARTBEAT_INTERVAL_MS: "1000"
       POLL_INTERVAL_MS: "500"
       SHUTDOWN_GRACE_SEC: "15"
       DOCKER_ALLOWED_IMAGES: python:3.12-alpine,alpine:3.20
+      ENABLE_CHAOS_API: "true"
     depends_on:
       postgres:
         condition: service_healthy
@@ -69,6 +72,7 @@ services:
       context: .
       target: worker
     image: crucible-worker:latest
+    restart: unless-stopped
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     environment:
@@ -76,11 +80,12 @@ services:
       WORKER_ID: worker-2
       WORKER_RUNTIME_MODE: docker
       WORKER_CONCURRENCY: "4"
-      LEASE_TTL_MS: "15000"
-      HEARTBEAT_INTERVAL_MS: "5000"
+      LEASE_TTL_MS: "4000"
+      HEARTBEAT_INTERVAL_MS: "1000"
       POLL_INTERVAL_MS: "500"
       SHUTDOWN_GRACE_SEC: "15"
       DOCKER_ALLOWED_IMAGES: python:3.12-alpine,alpine:3.20
+      ENABLE_CHAOS_API: "true"
     depends_on:
       postgres:
         condition: service_healthy

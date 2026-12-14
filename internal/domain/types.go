@@ -154,37 +154,58 @@ type SystemMetrics struct {
 	ActiveWorkers     int64            `json:"active_workers"`
 	ReapedLeasesTotal int64            `json:"reaped_leases_total"`
 	ReaperErrorsTotal int64            `json:"reaper_errors_total"`
+	ChaosEnabled      bool             `json:"chaos_enabled"`
+}
+
+// TaskTiming decomposes a task attempt's lifecycle durations into non-negative milliseconds.
+type TaskTiming struct {
+	QueueWaitMs   *int64 `json:"queue_wait_ms,omitempty"`
+	SandboxBootMs *int64 `json:"sandbox_boot_ms,omitempty"`
+	ExecutionMs   *int64 `json:"execution_ms,omitempty"`
+	TotalMs       *int64 `json:"total_ms,omitempty"`
+}
+
+// TaskDiagnostic represents a deterministic classification of a task failure, warning, or recovery event.
+type TaskDiagnostic struct {
+	Code     string `json:"code"`
+	Title    string `json:"title"`
+	Summary  string `json:"summary"`
+	Severity string `json:"severity"`
 }
 
 // Task represents an individual unit of work within a Run DAG.
 type Task struct {
-	ID              uuid.UUID         `json:"id"`
-	RunID           uuid.UUID         `json:"run_id"`
-	TaskKey         string            `json:"task_key"`
-	Name            string            `json:"name"`
-	Runtime         Runtime           `json:"runtime"`
-	Image           string            `json:"image"`
-	Command         []string          `json:"command"`
-	Env             map[string]string `json:"env,omitempty"`
-	CPUMillicores   int32             `json:"cpu_millicores"`
-	MemoryMB        int32             `json:"memory_mb"`
-	PIDsLimit       int32             `json:"pids_limit"`
-	TimeoutSeconds  int32             `json:"timeout_seconds"`
-	NetworkDisabled bool              `json:"network_disabled"`
-	State           string            `json:"state"`
-	Attempt         int32             `json:"attempt"`
-	MaxAttempts     int32             `json:"max_attempts"`
-	LeaseEpoch      int64             `json:"lease_epoch"`
-	WorkerID        *string           `json:"worker_id,omitempty"`
-	LeaseExpiresAt  *time.Time        `json:"lease_expires_at,omitempty"`
-	AvailableAt     time.Time         `json:"available_at"`
-	ExitCode        *int32            `json:"exit_code,omitempty"`
-	ErrorMessage    *string           `json:"error_message,omitempty"`
-	OutputTruncated bool              `json:"output_truncated"`
-	CreatedAt       time.Time         `json:"created_at"`
-	StartedAt       *time.Time        `json:"started_at,omitempty"`
-	FinishedAt      *time.Time        `json:"finished_at,omitempty"`
-	UpdatedAt       time.Time         `json:"updated_at"`
+	ID                 uuid.UUID         `json:"id"`
+	RunID              uuid.UUID         `json:"run_id"`
+	TaskKey            string            `json:"task_key"`
+	Name               string            `json:"name"`
+	Runtime            Runtime           `json:"runtime"`
+	Image              string            `json:"image"`
+	Command            []string          `json:"command"`
+	Env                map[string]string `json:"env,omitempty"`
+	CPUMillicores      int32             `json:"cpu_millicores"`
+	MemoryMB           int32             `json:"memory_mb"`
+	PIDsLimit          int32             `json:"pids_limit"`
+	TimeoutSeconds     int32             `json:"timeout_seconds"`
+	NetworkDisabled    bool              `json:"network_disabled"`
+	State              string            `json:"state"`
+	Attempt            int32             `json:"attempt"`
+	MaxAttempts        int32             `json:"max_attempts"`
+	LeaseEpoch         int64             `json:"lease_epoch"`
+	WorkerID           *string           `json:"worker_id,omitempty"`
+	LeaseExpiresAt     *time.Time        `json:"lease_expires_at,omitempty"`
+	AvailableAt        time.Time         `json:"available_at"`
+	ClaimedAt          *time.Time        `json:"claimed_at,omitempty"`
+	ContainerStartedAt *time.Time        `json:"container_started_at,omitempty"`
+	ExitCode           *int32            `json:"exit_code,omitempty"`
+	ErrorMessage       *string           `json:"error_message,omitempty"`
+	OutputTruncated    bool              `json:"output_truncated"`
+	CreatedAt          time.Time         `json:"created_at"`
+	StartedAt          *time.Time        `json:"started_at,omitempty"`
+	FinishedAt         *time.Time        `json:"finished_at,omitempty"`
+	UpdatedAt          time.Time         `json:"updated_at"`
+	Timing             *TaskTiming       `json:"timing,omitempty"`
+	Diagnostic         *TaskDiagnostic   `json:"diagnostic,omitempty"`
 }
 
 // TaskEdge represents a directed dependency from ParentTaskID to ChildTaskID.

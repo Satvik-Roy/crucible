@@ -37,6 +37,10 @@ type Pool struct {
 	activeMu        sync.Mutex
 	activeTasks     map[uuid.UUID]map[uuid.UUID]context.CancelFunc
 	recentCancelled map[uuid.UUID]time.Time
+
+	// OnChaosCrash is invoked when ENABLE_CHAOS_API=true and crucible_chaos targets this WorkerID.
+	// Left nil by default in unit/integration contexts unless explicitly wired (e.g. os.Exit(137) in cmd/worker).
+	OnChaosCrash func()
 }
 
 // NewPool constructs a validated worker Pool for the configured runtimes.
@@ -297,7 +301,24 @@ func (p *Pool) executeTask(drainCtx context.Context, slotID int, task *domain.Ta
 		p.taskHeartbeatLoop(hbCtx, task, &leaseLost, rawCancel)
 	}()
 
-	res, execErr := rt.Execute(execCtx, *task, extraEnv, sink)
+	res, execErr := rt.Execute(
+		execCtx,
+		*task,
+		extraEnv,
+		sink,
+		sandbox.WithOnContainerStarted(func() {
+			startedCtx, startedCancel := context.WithTimeout(execCtx, 3*time.Second)
+			err := p.store.MarkTaskContainerStarted(startedCtx, task.ID, p.cfg.WorkerID, task.LeaseEpoch)
+			startedCancel()
+			if errors.Is(err, domain.ErrLeaseLost) {
+				leaseLost.Store(true)
+				rawCancel()
+			} else if err != nil && execCtx.Err() == nil {
+				p.logger.Warn("mark task container started failed",
+					"task_id", task.ID, "lease_epoch", task.LeaseEpoch, "error", err)
+			}
+		}),
+	)
 
 	hbCancel()
 	hbWG.Wait()
@@ -489,6 +510,9 @@ func (p *Pool) runListenConnection(ctx context.Context, triggerWake func(), atte
 	if err == nil {
 		_, err = conn.Exec(listenCtx, `LISTEN crucible_cancel`)
 	}
+	if err == nil && p.cfg.EnableChaosAPI {
+		_, err = conn.Exec(listenCtx, `LISTEN crucible_chaos`)
+	}
 	listenCancel()
 	if err != nil {
 		return fmt.Errorf("execute LISTEN statements: %w", err)
@@ -512,6 +536,19 @@ func (p *Pool) runListenConnection(ctx context.Context, triggerWake func(), atte
 				continue
 			}
 			p.cancelRunExecutions(runID)
+		case "crucible_chaos":
+			if !p.cfg.EnableChaosAPI {
+				continue
+			}
+			targetWorker := strings.TrimSpace(notif.Payload)
+			if targetWorker != p.cfg.WorkerID {
+				continue
+			}
+			p.logger.Error("received chaos crash notification; invoking OnChaosCrash",
+				"worker_id", p.cfg.WorkerID)
+			if p.OnChaosCrash != nil {
+				p.OnChaosCrash()
+			}
 		case "crucible_tasks":
 			triggerWake()
 		default:
