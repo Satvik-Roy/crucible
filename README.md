@@ -1,5 +1,9 @@
 # Crucible — Distributed Sandboxed AI Eval & DAG Execution Engine
 
+![Crucible Architecture Blueprint](docs/crucible-banner.png)
+
+![Crucible Live Console Demo](docs/crucible-demo.gif)
+
 Crucible is a fault-tolerant, PostgreSQL-backed distributed task orchestration engine designed for untrusted AI evaluations and multi-step DAG workflows. It pairs transactional `FOR UPDATE SKIP LOCKED` scheduling, strict global `runs -> tasks -> task_artifacts` deadlock-free lock ordering, and monotonic `lease_epoch` fencing across heartbeats, completions, log writes, cancellation, and content-addressed DAG artifact handoffs with hardened sibling Docker / `setpgid` OS sandboxes, bounded UTF-8 Server-Sent Events (SSE), and an embedded Swiss-Blueprint web console.
 
 <!-- Media Assets (add docs/crucible-banner.png and docs/crucible-demo.gif here once recorded/generated) -->
