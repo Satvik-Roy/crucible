@@ -47,7 +47,7 @@ services:
     build:
       context: .
       target: worker
-    image: crucible-worker:latest
+    image: crucible-worker-1:latest
     restart: unless-stopped
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
@@ -73,7 +73,7 @@ services:
     build:
       context: .
       target: worker
-    image: crucible-worker:latest
+    image: crucible-worker-2:latest
     restart: unless-stopped
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock

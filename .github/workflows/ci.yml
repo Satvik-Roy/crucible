@@ -53,12 +53,45 @@ jobs:
           DATABASE_URL: postgres://crucible:crucible@127.0.0.1:5432/crucible?sslmode=disable
         run: go test -v -race -count=1 ./...
 
-  docker-build:
-    name: Multi-Stage Docker Build
+  e2e-browser:
+    name: Compose Build & Playwright E2E
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build api and worker images via Compose
-        run: docker compose build
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install Playwright and Chromium
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Pre-pull sandbox images
+        run: |
+          docker pull alpine:3.20
+          docker pull python:3.12-alpine
+
+      - name: Build and start full Compose stack
+        run: docker compose up -d --build --wait
+
+      - name: Run Playwright E2E suite
+        run: npm run test:e2e
+
+      - name: Assert zero leftover managed containers
+        run: test -z "$(docker ps -aq --filter label=crucible.managed=true)"
+
+      - name: Dump Compose diagnostics on failure
+        if: failure()
+        run: |
+          docker compose ps
+          docker compose logs --tail=200
+
+      - name: Tear down Compose stack
+        if: always()
+        run: docker compose down -v

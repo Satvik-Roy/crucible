@@ -147,9 +147,10 @@ docker compose up -d --wait
 
 ## Directly Measured Benchmarks, Containment & Footprint
 
-All benchmarks and container metrics below were executed directly on this machine after Phase 8:
-- **Host:** `12th Gen Intel(R) Core(TM) i5-1235U` (12 logical CPUs, `x86_64`)
-- **Stack:** Go `1.26.8`, PostgreSQL `16-alpine` (host port `5433`), Docker Engine `29.1.3`
+> **Benchmark Environment & Portability Conditions:**
+> - **Host & Runtime:** `12th Gen Intel(R) Core(TM) i5-1235U` (12 logical CPUs, `x86_64`), Linux `cgroup2fs` (cgroup v2), Docker Engine `29.1.3`, Go `1.26.8`.
+> - **Warm Cache & Database Conditions:** Warm local image cache (`alpine:3.20` and `python:3.12-alpine` pre-pulled) and standalone `postgres:16-alpine` container on loopback (`5433`, `synchronous_commit=on`, Compose `api`/`worker-1`/`worker-2` stopped during `bench-scheduler` and `bench-chaos`).
+> - **Portability Note:** Absolute throughput and dispatch/container latencies vary substantially with host vCPU count, cgroup configurations, and local NVMe vs. virtualized disk `fsync` latency.
 
 ### 1. Scheduler Throughput & Dispatch Latency (`benchmarks/bench_scheduler`)
 
@@ -207,6 +208,7 @@ Built via multi-stage Alpine [Dockerfile](Dockerfile) (`CGO_ENABLED=0`):
 | Image | Base | User | Measured Size (`docker images`) |
 |---|---|---|---:|
 | `crucible-api:latest` | `alpine:3.20` | `crucible` (non-root) | `19.1MB` |
-| `crucible-worker:latest` | `alpine:3.20` | `root` (Docker socket access) | `19.9MB` |
+| `crucible-worker-1:latest` | `alpine:3.20` | `root` (Docker socket access) | `19.9MB` |
+| `crucible-worker-2:latest` | `alpine:3.20` | `root` (Docker socket access) | `19.9MB` |
 
 For the chronological engineering and verification ledger across all phases, see [docs/PHASE_LOG.md](docs/PHASE_LOG.md).
