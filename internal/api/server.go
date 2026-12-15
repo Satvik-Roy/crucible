@@ -8,9 +8,9 @@ import (
 	"os"
 	"time"
 
-	"crucible/internal/config"
-	"crucible/internal/store"
-	"crucible/web"
+	"github.com/Satvik-Roy/crucible/internal/config"
+	"github.com/Satvik-Roy/crucible/internal/store"
+	"github.com/Satvik-Roy/crucible/web"
 )
 
 const maxRequestBodyBytes int64 = 1 << 20 // 1 MiB

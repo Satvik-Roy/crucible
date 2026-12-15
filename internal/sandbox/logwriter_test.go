@@ -10,7 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"crucible/internal/domain"
+	"github.com/Satvik-Roy/crucible/internal/domain"
 )
 
 func TestBoundedLogSink_ByteCapAndSingleSystemNotice(t *testing.T) {

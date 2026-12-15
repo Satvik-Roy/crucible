@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"crucible/internal/domain"
-	"crucible/internal/store"
+	"github.com/Satvik-Roy/crucible/internal/domain"
+	"github.com/Satvik-Roy/crucible/internal/store"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"

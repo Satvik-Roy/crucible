@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"crucible/internal/domain"
+	"github.com/Satvik-Roy/crucible/internal/domain"
 
 	"github.com/google/uuid"
 )

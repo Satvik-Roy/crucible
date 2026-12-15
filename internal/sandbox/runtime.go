@@ -6,7 +6,7 @@ import (
 	"context"
 	"time"
 
-	"crucible/internal/domain"
+	"github.com/Satvik-Roy/crucible/internal/domain"
 )
 
 // ExecutionResult captures the outcome of a single sandboxed task attempt.

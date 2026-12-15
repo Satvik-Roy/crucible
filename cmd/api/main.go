@@ -12,9 +12,9 @@ import (
 	"syscall"
 	"time"
 
-	"crucible/internal/api"
-	"crucible/internal/config"
-	"crucible/internal/store"
+	"github.com/Satvik-Roy/crucible/internal/api"
+	"github.com/Satvik-Roy/crucible/internal/config"
+	"github.com/Satvik-Roy/crucible/internal/store"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )

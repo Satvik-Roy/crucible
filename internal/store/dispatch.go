@@ -7,7 +7,7 @@ import (
 	"runtime"
 	"time"
 
-	"crucible/internal/domain"
+	"github.com/Satvik-Roy/crucible/internal/domain"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"

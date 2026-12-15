@@ -1,4 +1,4 @@
-module crucible
+module github.com/Satvik-Roy/crucible
 
 go 1.26.0
 

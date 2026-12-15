@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"crucible/internal/store"
+	"github.com/Satvik-Roy/crucible/internal/store"
 )
 
 // ReaperLoop periodically reaps expired task leases in the background.

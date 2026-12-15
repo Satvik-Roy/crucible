@@ -1,11 +1,11 @@
 # Crucible — Phase Log
 
 ## Live System Snapshot
-- **Current Phase:** Phase 8 Complete — Swiss-Blueprint Console, Real Millisecond Gantt Waterfall & Fresh Post-Phase-8 Benchmarks
-- **Go / DB / Runtime Stack:** Go 1.23+ (`go1.26.8`), PostgreSQL 16 (`postgres:16-alpine`, port `5433`), Docker Engine `29.1.3` (`github.com/docker/docker v28.5.2+incompatible`), `pgx/v5`, `golangci-lint v2.15.0`, Node `v22.18.0` + Playwright `1.59.1`
-- **Implemented Packages:** `internal/config`, `internal/domain` (`ValidateCreateRunRequest`, `ComputeTaskTiming`, `ClassifyTaskDiagnostic`, `CanonicalizeArtifact`), `internal/store` (`001`..`005` migrations, global `runs -> tasks -> task_artifacts` lock hierarchy, `CancelRun`, `MarkTaskContainerStarted`, `TriggerWorkerChaosCrash`), `internal/sandbox`, `internal/worker` (multiplexed `LISTEN`), `internal/api`, `web` (Swiss-Blueprint `charcoal`/`paper` console, Gantt waterfall, security spec strip, `Cmd/Ctrl+K` palette), `cmd/{api,worker}`, `benchmarks/*`, `tests/e2e/smoke.js`
-- **Container Stack:** `crucible-api:latest` (`19.1MB`, non-root `crucible` on `:8080`, `ENABLE_CHAOS_API=true` for demo), `crucible-worker:latest` (`19.9MB`, 2 Docker workers `worker-1`/`worker-2`, `restart: unless-stopped`), `postgres:16-alpine`
-- **Verification Status:** `golangci-lint run ./...` (`0` issues); `go test -v -race -count=1 ./...` (`48` top-level tests: `8` domain + `8` sandbox + `32` integration PASS); fresh benchmarks (`bench-scheduler` `1026.66 tasks/s` @ `c=32`, `bench-sandbox` `41.06/s` alpine @ `c=8`, `bench-chaos` `1694.39ms` reap / `11.59s` full recovery); `docker compose up -d --build --wait` + `npm run test:e2e` PASS (`0` page/console errors); `0` leftover `crucible.managed=true` containers
+- **Current Phase:** Repository Polish Complete — CI Workflow, Canonical Module Path, `.dockerignore`, MIT License & README Above-the-Fold Flow
+- **Go / DB / Runtime Stack:** Module `github.com/Satvik-Roy/crucible` (Go `1.26.8`), PostgreSQL 16 (`postgres:16-alpine`, port `5433`), Docker Engine `29.1.3` (`github.com/docker/docker v28.5.2+incompatible`), `pgx/v5`, `golangci-lint v2.15.0`, Node `v22.18.0` + Playwright `1.59.1`
+- **Implemented Packages:** `.github/workflows/ci.yml`, `.dockerignore`, `LICENSE` (MIT 2026), `docs/PHASE_LOG.md`, `internal/{config,domain,store,sandbox,worker,api}`, `web`, `cmd/{api,worker}`, `benchmarks/*`, `tests/e2e/smoke.js`
+- **Container Stack:** `crucible-api:latest` (`19.1MB`, non-root `crucible` on `:8080`), `crucible-worker:latest` (`19.9MB`, 2 Docker workers `worker-1`/`worker-2`, `restart: unless-stopped`), `postgres:16-alpine` (Docker build context `177.67kB`)
+- **Verification Status:** `golangci-lint run ./...` (`0` issues); `go test -v -race -count=1 ./...` (`48` top-level tests PASS under `github.com/Satvik-Roy/crucible`); `make build && docker compose up -d --build --wait` + `npm run test:e2e` PASS (`0` page/console errors); `0` leftover `crucible.managed=true` containers; `docs/crucible-banner.png` (`2.1M`) & `docs/crucible-demo.gif` (`4.6M`)
 
 ---
 
@@ -60,3 +60,9 @@
 - Extended `tests/e2e/smoke.js` covering theme toggle, `Ctrl+K`/Escape palette, active workers + `[Crash]` controls, Eval DAG 4/4 `sha256` provenance, 4-row Gantt click sync, Security Spec (`NET: NONE`, `READ-ONLY`, `MiB (NO-SWAP)`, `PIDS:`), Adversarial `OOM_KILLED` diagnostic, DLQ replay, and `CANCELLED` flow.
 - Refreshed `README.md` Mermaid diagrams, `crucible-api` (`19.1MB`) / `crucible-worker` (`19.9MB`) footprints, and freshly executed post-Phase-8 benchmarks (`1026.66 tasks/s` @ `c=32`, `1694.39ms` `SIGKILL` reap, `61.32ms` cross-worker cancel preemption).
 - Verified: `golangci-lint run ./...` (0 issues); `go test -v -race -count=1 ./...` (`48` top-level tests PASS); `make build && make bench` (0 dupes/deadlocks/leftovers); `docker compose up -d --build --wait && npm run test:e2e` PASS (0 page/console errors); 0 leftover `crucible.managed=true` containers.
+
+### Repository Polish — CI, Canonical Module Path, Clean Root & README Flow (2026-12-14)
+- Added `.github/workflows/ci.yml` (`lint-and-test` with `postgres:16-alpine`, Go `1.26`, `golangci/golangci-lint-action@v9` `version: v2`, pre-pulled `alpine:3.20` + `python:3.12-alpine`, `-race` tests; plus `docker-build`), `.dockerignore`, and MIT `LICENSE` (`2026 Satvik Roy`).
+- Migrated Go module path from `crucible` to `github.com/Satvik-Roy/crucible` across `go.mod` and 33 Go source/test/benchmark files (`go mod tidy` clean); moved `PHASE_LOG.md` to `docs/PHASE_LOG.md` and updated `AGENTS.md`.
+- Documented demo opt-in `ENABLE_CHAOS_API` in `docker-compose.yml` and restructured `README.md` with CI/Go/MIT badges, above-the-fold pitch before `docs/crucible-banner.png`, `## Live Console Demo` (`docs/crucible-demo.gif`), and `docs/PHASE_LOG.md` link.
+- Verified: `golangci-lint run ./...` (0 issues); `go test -v -race -count=1 ./...` (`48` top-level tests PASS); `make build && docker compose up -d --build --wait` (`177.67kB` Docker context); `npm run test:e2e` PASS (`0` page/console errors); `0` leftovers / stray root binaries.

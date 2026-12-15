@@ -1,0 +1,12 @@
+.git
+node_modules
+bin
+docs
+tests
+benchmarks
+examples
+*.gif
+*.png
+*.md
+.github
+package*.json

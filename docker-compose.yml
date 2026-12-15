@@ -31,6 +31,7 @@ services:
       REAPER_BASE_BACKOFF_MS: "250"
       SSE_POLL_INTERVAL_MS: "200"
       SSE_HEARTBEAT_INTERVAL_SEC: "10"
+      # Opted in strictly for local demo; defaults to false (403 Forbidden) in Go config.
       ENABLE_CHAOS_API: "true"
     depends_on:
       postgres:
@@ -60,6 +61,7 @@ services:
       POLL_INTERVAL_MS: "500"
       SHUTDOWN_GRACE_SEC: "15"
       DOCKER_ALLOWED_IMAGES: python:3.12-alpine,alpine:3.20
+      # Opted in strictly for local demo; defaults to false (403 Forbidden) in Go config.
       ENABLE_CHAOS_API: "true"
     depends_on:
       postgres:
@@ -85,6 +87,7 @@ services:
       POLL_INTERVAL_MS: "500"
       SHUTDOWN_GRACE_SEC: "15"
       DOCKER_ALLOWED_IMAGES: python:3.12-alpine,alpine:3.20
+      # Opted in strictly for local demo; defaults to false (403 Forbidden) in Go config.
       ENABLE_CHAOS_API: "true"
     depends_on:
       postgres:

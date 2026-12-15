@@ -14,10 +14,10 @@ import (
 	"syscall"
 	"time"
 
-	"crucible/internal/api"
-	"crucible/internal/domain"
-	"crucible/internal/sandbox"
-	"crucible/internal/store"
+	"github.com/Satvik-Roy/crucible/internal/api"
+	"github.com/Satvik-Roy/crucible/internal/domain"
+	"github.com/Satvik-Roy/crucible/internal/sandbox"
+	"github.com/Satvik-Roy/crucible/internal/store"
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/filters"

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"crucible/internal/domain"
+	"github.com/Satvik-Roy/crucible/internal/domain"
 )
 
 func TestArtifactExtractor_ValidMarkerAndNormalLogs(t *testing.T) {

@@ -16,10 +16,10 @@ import (
 	"testing"
 	"time"
 
-	"crucible/internal/api"
-	"crucible/internal/config"
-	"crucible/internal/domain"
-	"crucible/internal/store"
+	"github.com/Satvik-Roy/crucible/internal/api"
+	"github.com/Satvik-Roy/crucible/internal/config"
+	"github.com/Satvik-Roy/crucible/internal/domain"
+	"github.com/Satvik-Roy/crucible/internal/store"
 
 	"github.com/google/uuid"
 )

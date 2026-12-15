@@ -17,4 +17,4 @@
 ## Mandatory Verification Gates (Before Reporting Any Phase Done)
 1. `golangci-lint run ./...` exits with 0 issues.
 2. `go test -race -count=1 ./...` passes completely (including PostgreSQL integration tests when DB is up).
-3. Update `PHASE_LOG.md` (update the top Live System Snapshot in-place + append a concise `<= 12`-line phase entry with commit/verification status) after verification passes.
+3. Update `docs/PHASE_LOG.md` (update the top Live System Snapshot in-place + append a concise `<= 12`-line phase entry with commit/verification status) after verification passes.

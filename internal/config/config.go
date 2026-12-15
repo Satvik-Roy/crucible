@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"crucible/internal/domain"
+	"github.com/Satvik-Roy/crucible/internal/domain"
 )
 
 // Default worker configuration values.

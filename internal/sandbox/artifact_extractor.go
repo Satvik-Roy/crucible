@@ -6,7 +6,7 @@ import (
 	"io"
 	"sync"
 
-	"crucible/internal/domain"
+	"github.com/Satvik-Roy/crucible/internal/domain"
 )
 
 // ArtifactMarkerPrefix is the line-start stdout marker used by tasks to emit bounded JSON artifacts.

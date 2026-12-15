@@ -12,7 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"crucible/internal/domain"
+	"github.com/Satvik-Roy/crucible/internal/domain"
 )
 
 // LogFlushFunc persists a sanitized log chunk for a given stream to durable storage.

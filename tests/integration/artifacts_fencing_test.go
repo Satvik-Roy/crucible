@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"crucible/internal/config"
-	"crucible/internal/domain"
-	"crucible/internal/sandbox"
-	"crucible/internal/store"
+	"github.com/Satvik-Roy/crucible/internal/config"
+	"github.com/Satvik-Roy/crucible/internal/domain"
+	"github.com/Satvik-Roy/crucible/internal/sandbox"
+	"github.com/Satvik-Roy/crucible/internal/store"
 
 	"github.com/docker/docker/client"
 	"github.com/google/uuid"

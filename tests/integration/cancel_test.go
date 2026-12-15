@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"crucible/internal/config"
-	"crucible/internal/domain"
-	"crucible/internal/sandbox"
+	"github.com/Satvik-Roy/crucible/internal/config"
+	"github.com/Satvik-Roy/crucible/internal/domain"
+	"github.com/Satvik-Roy/crucible/internal/sandbox"
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/filters"

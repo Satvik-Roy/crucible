@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"crucible/internal/domain"
+	"github.com/Satvik-Roy/crucible/internal/domain"
 )
 
 const activeWorkerStaleWindow = 30 * time.Second

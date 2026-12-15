@@ -1,12 +1,18 @@
 # Crucible — Distributed Sandboxed AI Eval & DAG Execution Engine
 
-![Crucible Architecture Blueprint](docs/crucible-banner.png)
-
-![Crucible Live Console Demo](docs/crucible-demo.gif)
+[![CI](https://github.com/Satvik-Roy/crucible/actions/workflows/ci.yml/badge.svg)](https://github.com/Satvik-Roy/crucible/actions/workflows/ci.yml)
+[![Go 1.26](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)](go.mod)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 Crucible is a fault-tolerant, PostgreSQL-backed distributed task orchestration engine designed for untrusted AI evaluations and multi-step DAG workflows. It pairs transactional `FOR UPDATE SKIP LOCKED` scheduling, strict global `runs -> tasks -> task_artifacts` deadlock-free lock ordering, and monotonic `lease_epoch` fencing across heartbeats, completions, log writes, cancellation, and content-addressed DAG artifact handoffs with hardened sibling Docker / `setpgid` OS sandboxes, bounded UTF-8 Server-Sent Events (SSE), and an embedded Swiss-Blueprint web console.
 
-<!-- Media Assets (add docs/crucible-banner.png and docs/crucible-demo.gif here once recorded/generated) -->
+![Crucible Architecture Blueprint](docs/crucible-banner.png)
+
+---
+
+## Live Console Demo
+
+![Crucible Live Console Demo](docs/crucible-demo.gif)
 
 ---
 
@@ -202,3 +208,5 @@ Built via multi-stage Alpine [Dockerfile](Dockerfile) (`CGO_ENABLED=0`):
 |---|---|---|---:|
 | `crucible-api:latest` | `alpine:3.20` | `crucible` (non-root) | `19.1MB` |
 | `crucible-worker:latest` | `alpine:3.20` | `root` (Docker socket access) | `19.9MB` |
+
+For the chronological engineering and verification ledger across all phases, see [docs/PHASE_LOG.md](docs/PHASE_LOG.md).

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"time"
 
-	"crucible/internal/domain"
+	"github.com/Satvik-Roy/crucible/internal/domain"
 )
 
 // UpsertWorkerHeartbeat registers or updates a worker node's metadata, status, and heartbeat timestamp.

@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+    branches:
+      - main
+      - master
+
+jobs:
+  lint-and-test:
+    name: Lint & Race Tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: crucible
+          POSTGRES_PASSWORD: crucible
+          POSTGRES_DB: crucible
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U crucible -d crucible"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go 1.26
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+
+      - name: Run golangci-lint v2
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2
+          args: ./...
+
+      - name: Pre-pull sandbox images
+        run: |
+          docker pull alpine:3.20
+          docker pull python:3.12-alpine
+
+      - name: Run full test suite with -race
+        env:
+          DATABASE_URL: postgres://crucible:crucible@127.0.0.1:5432/crucible?sslmode=disable
+        run: go test -v -race -count=1 ./...
+
+  docker-build:
+    name: Multi-Stage Docker Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build api and worker images via Compose
+        run: docker compose build

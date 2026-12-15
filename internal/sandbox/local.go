@@ -11,7 +11,7 @@ import (
 	"syscall"
 	"time"
 
-	"crucible/internal/domain"
+	"github.com/Satvik-Roy/crucible/internal/domain"
 )
 
 // LocalRuntime executes tasks directly on the worker host inside an isolated process group (Setpgid),
