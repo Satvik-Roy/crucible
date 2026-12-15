@@ -40,7 +40,7 @@ jobs:
       - name: Run golangci-lint v2
         uses: golangci/golangci-lint-action@v9
         with:
-          version: v2
+          version: v2.16.0
           args: ./...
 
       - name: Pre-pull sandbox images
