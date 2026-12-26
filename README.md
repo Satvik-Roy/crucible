@@ -19,23 +19,22 @@ Crucible is a fault-tolerant, PostgreSQL-backed distributed task orchestration e
 ## Architecture
 
 ```mermaid
-%%{init: {'flowchart': {'htmlLabels': false}}}%%
 flowchart LR
-    UI["Swiss-Blueprint Console (web/embed.go)"] -->|"REST + SSE + Gantt + Artifacts"| API["Control Plane API (cmd/api)"]
+    UI["Swiss-Blueprint<br/>Console"] -->|"REST + SSE + Gantt + Artifacts"| API["Control Plane<br/>API"]
     CLI["Clients / CI / curl"] -->|"POST /v1/runs, /cancel, /chaos"| API
 
-    API -->|"ReaperLoop (runs SKIP LOCKED -> tasks)"| PG[("PostgreSQL 16 (runs, tasks, task_edges, task_logs, task_artifacts, workers)")]
+    API -->|"ReaperLoop (runs SKIP LOCKED -> tasks)"| PG[("PostgreSQL 16<br/>(MVCC + Leases)")]
     API -->|"Cursor Poll + SSE Stream + Diagnostics"| PG
 
-    PG -->|"LISTEN crucible_tasks / crucible_cancel / crucible_chaos"| W1["Worker Pool 1 (cmd/worker)"]
-    PG -->|"LISTEN crucible_tasks / crucible_cancel / crucible_chaos"| W2["Worker Pool 2 (cmd/worker)"]
+    PG -->|"LISTEN crucible_tasks / crucible_cancel / crucible_chaos"| W1["Worker Pool 1<br/>(c=4)"]
+    PG -->|"LISTEN crucible_tasks / crucible_cancel / crucible_chaos"| W2["Worker Pool 2<br/>(c=4)"]
 
     W1 -->|"Fenced Heartbeat, Logs, Timing & Artifacts (worker_id, lease_epoch)"| PG
     W2 -->|"Fenced Heartbeat, Logs, Timing & Artifacts (worker_id, lease_epoch)"| PG
 
-    W1 -->|"Docker Socket (/var/run/docker.sock)"| C1["Sibling Sandboxes (crucible.worker_id=worker-1)"]
-    W2 -->|"Docker Socket (/var/run/docker.sock)"| C2["Sibling Sandboxes (crucible.worker_id=worker-2)"]
-    W1 -->|"setpgid (-pgid SIGKILL)"| L1["Local Benchmark Processes"]
+    W1 -->|"Docker Socket (/var/run/docker.sock)"| C1["Sibling Sandboxes<br/>(worker-1)"]
+    W2 -->|"Docker Socket (/var/run/docker.sock)"| C2["Sibling Sandboxes<br/>(worker-2)"]
+    W1 -->|"setpgid (-pgid SIGKILL)"| L1["Local<br/>Runtime"]
 ```
 
 ## Task State Machine
