@@ -147,10 +147,11 @@ docker compose up -d --wait
 
 ## Directly Measured Benchmarks, Containment & Footprint
 
-> **Benchmark Environment & Portability Conditions:**
-> - **Host & Runtime:** `12th Gen Intel(R) Core(TM) i5-1235U` (12 logical CPUs, `x86_64`), Linux `cgroup2fs` (cgroup v2), Docker Engine `29.1.3`, Go `1.26.8`.
-> - **Warm Cache & Database Conditions:** Warm local image cache (`alpine:3.20` and `python:3.12-alpine` pre-pulled) and standalone `postgres:16-alpine` container on loopback (`5433`, `synchronous_commit=on`, Compose `api`/`worker-1`/`worker-2` stopped during `bench-scheduler` and `bench-chaos`).
-> - **Portability Note:** Absolute throughput and dispatch/container latencies vary substantially with host vCPU count, cgroup configurations, and local NVMe vs. virtualized disk `fsync` latency.
+### Benchmark Environment
+
+- **Host:** `12th Gen Intel Core i5-1235U` (12 logical CPUs, `x86_64`), Ubuntu Linux (cgroup v2), Go `1.26.8`, Docker `29.1.3`.
+- **State & Topology:** Warm local Docker image cache (`alpine:3.20`, `python:3.12-alpine`); standalone `postgres:16-alpine` container on loopback (`5433`, `synchronous_commit=on`) for `bench-scheduler` and `bench-chaos` (Compose `api`/`worker-1`/`worker-2` stopped during runs).
+- **Variance Note:** Scheduler throughput scales directly with host CPU core count and WAL `fsync` latency (e.g., containerized/VM CI hosts observe `~246 tasks/s @ c=32` vs. `1,026.66 tasks/s @ c=32` on bare-metal local NVMe, both with `0` duplicates and `0` deadlocks).
 
 ### 1. Scheduler Throughput & Dispatch Latency (`benchmarks/bench_scheduler`)
 

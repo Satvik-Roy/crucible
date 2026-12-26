@@ -6,3 +6,5 @@ coverage.out
 skills/
 node_modules/
 .DS_Store
+AGENTS.md
+Agents.md
